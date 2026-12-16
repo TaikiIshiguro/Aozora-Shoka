@@ -16,6 +16,7 @@
   const ratio = $derived(settings.paper === "custom" ? contrastRatio(settings.customPaper, settings.customInk) : 21);
 </script>
 
+<div class="wrap">
 <div class="form">
   <fieldset>
     <legend>読む向き</legend>
@@ -81,12 +82,23 @@
     {/if}
   </fieldset>
 </div>
+</div>
 
 <style>
+  .wrap {
+    container-type: inline-size;
+  }
   .form {
     display: grid;
     gap: 12px;
     font-size: var(--font-size-sm);
+  }
+  /* 設定画面のように広いときは2列に並べる（読書画面の狭いパネルでは1列） */
+  @container (min-width: 720px) {
+    .form {
+      grid-template-columns: 1fr 1fr;
+      gap: 16px 40px;
+    }
   }
   fieldset {
     border: none;

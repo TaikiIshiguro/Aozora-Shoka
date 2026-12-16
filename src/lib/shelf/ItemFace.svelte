@@ -1,6 +1,7 @@
 <!-- 本棚に並ぶものの見た目（背表紙・面陳の表紙・札）。操作は親のボタンが受け持つ -->
 <script lang="ts">
-  import { readableOn, SPINE_HEIGHT, spineWidth, type TagStyle } from "../library.svelte";
+  import { readableOn, SPINE_HEIGHT, type TagStyle } from "../library.svelte";
+  import { popWidth, spineWidth } from "./layout";
 
   type Props =
     | { kind: "spine"; title: string; chars: number; cover: string; ink: string }
@@ -30,7 +31,7 @@
     <span class="cover-author">{p.author}</span>
   </span>
 {:else}
-  <span class="tag {p.style}" style:--bg={p.color} style:--fg={readableOn(p.color)}>
+  <span class="tag {p.style}" style:--bg={p.color} style:--fg={readableOn(p.color)} style:width={p.style === "pop" ? `${popWidth(p.text)}px` : undefined}>
     <span class="tag-text">{p.text}</span>
   </span>
 {/if}
@@ -113,8 +114,6 @@
     overflow: hidden;
   }
   .tag.pop {
-    min-width: 72px;
-    max-width: 150px;
     max-height: 120px;
     padding: 8px 12px;
     border-radius: 6px;

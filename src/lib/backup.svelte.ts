@@ -96,6 +96,8 @@ export function mergeLibrary(local: Library, inc: Library): Library {
   for (const s of out.shelves) for (const i of s.items) i.kind === "book" ? placed.add(i.bookId) : tags.add(i.id);
   for (const s of inc.shelves) {
     let target = out.shelves.find((x) => x.id === s.id);
+    // 手元にある本棚へ足すものは、手元の本と重ならないよう位置を付け直す（読み込み後に空いている所へ並ぶ）
+    const relocate = !!target;
     if (!target) {
       target = { id: s.id, name: s.name, items: [] };
       out.shelves.push(target);
@@ -108,7 +110,12 @@ export function mergeLibrary(local: Library, inc: Library): Library {
         if (tags.has(it.id)) continue;
         tags.add(it.id);
       }
-      target.items.push(structuredClone(it));
+      const copy = structuredClone(it);
+      if (relocate) {
+        delete copy.row;
+        delete copy.x;
+      }
+      target.items.push(copy);
     }
   }
   return out;

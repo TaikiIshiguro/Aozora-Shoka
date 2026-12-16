@@ -54,6 +54,12 @@ body,
   height: 100%;
 }
 
+/* 画面全体はスクロールさせない（スクロールは各画面の中だけ。focus() などで画面ごとずれるのを防ぐ） */
+html,
+body {
+  overflow: hidden;
+}
+
 body {
   font-family: var(--font-ui);
   font-size: var(--font-size-md);

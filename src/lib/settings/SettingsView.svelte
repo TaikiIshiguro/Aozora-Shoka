@@ -233,7 +233,10 @@
     height: 100%;
     overflow: auto;
     padding: 24px 32px 48px;
-    max-width: 760px;
+  }
+  /* スクロールは画面いっぱい、中身は読みやすい幅まで */
+  .settings > :global(*) {
+    max-width: 1080px;
   }
   h1 {
     margin: 0 0 16px;

@@ -1,5 +1,6 @@
 <!--
   書架画面（仕様書 4.4）。左に本棚の一覧、右に選択中の本棚。
+  本棚は3段で、本と札は好きな位置に置ける（配置の計算は layout.ts）。
   並べ替えはポインタ操作で自前実装している（Tauri のファイルドロップを有効にしていると
   Windows では HTML5 のドラッグ&ドロップが働かないため）。
 -->
@@ -14,8 +15,10 @@
     currentShelf,
     deleteShelf,
     library,
-    moveItem,
     moveShelf,
+    moveToShelf,
+    nudgeItem,
+    placeItem,
     rebindBook,
     removeBook,
     removeTag,
@@ -33,6 +36,7 @@
   import ItemFace from "./ItemFace.svelte";
   import Modal from "./Modal.svelte";
   import TagDialog from "./TagDialog.svelte";
+  import { GAP, ITEM_H, PAD, ROWS, ROW_H, TOP_GAP, extent, itemWidth, keyOf, orderInRow, resolveX } from "./layout";
 
   let {
     onOpen,
@@ -48,6 +52,10 @@
 
   const shelf = $derived(currentShelf());
   const bookCount = (items: ShelfItem[]) => items.filter((i) => i.kind === "book").length;
+
+  /** 本棚の幅: 表示領域いっぱい、中身がはみ出す段があればその分だけ広げる（横にスクロール） */
+  let viewWidth = $state(0);
+  const caseWidth = $derived(Math.max(viewWidth - 56 - 28, extent(shelf, library.data.books) + PAD * 2 + 48));
 
   /* ---- 取り込み ---- */
 
@@ -123,7 +131,21 @@
   async function focusItem(i: number) {
     focusIndex = i;
     await tick();
-    itemEls()[i]?.querySelector<HTMLElement>("button")?.focus();
+    itemEls()[i]?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    revealItem(i);
+  }
+
+  /** 見える所までスクロールする（本棚の中だけを動かし、画面全体は動かさない） */
+  function revealItem(i: number) {
+    const el = itemEls()[i];
+    if (!el || !scroller) return;
+    const r = el.getBoundingClientRect();
+    const v = scroller.getBoundingClientRect();
+    const m = 24;
+    if (r.right > v.right - m) scroller.scrollLeft += r.right - v.right + m;
+    else if (r.left < v.left + m) scroller.scrollLeft -= v.left + m - r.left;
+    if (r.bottom > v.bottom - m) scroller.scrollTop += r.bottom - v.bottom + m;
+    else if (r.top < v.top + m) scroller.scrollTop -= v.top + m - r.top;
   }
 
   /** 上下の段で、横位置が最も近い項目の番号 */
@@ -151,14 +173,33 @@
     return best;
   }
 
-  function moveTo(i: number, final: number) {
-    const n = shelf.items.length;
-    final = Math.max(0, Math.min(n - 1, final));
-    if (final === i) return;
+  /** 置いた位置の読み上げ: 「2段目の左から3番目」 */
+  function placeText(item: ShelfItem): string {
+    return `${(item.row ?? 0) + 1}段目の左から${orderInRow(shelf, item, library.data.books)}番目`;
+  }
+
+  async function focusKey(key: string) {
+    const i = shelf.items.findIndex((x) => keyOf(x) === key);
+    if (i < 0) return;
+    await focusItem(i);
+  }
+
+  /** Ctrl+矢印: 左右は少しずつ動かす（隣にくっついていれば入れ替え）、上下は段を移る */
+  function moveByKey(i: number, key: string) {
     const item = shelf.items[i];
-    const at = moveItem(shelf.id, i, shelf.id, final > i ? final + 1 : final);
-    say(`${nameOf(item)}を${at + 1}番目に移動しました`);
-    focusItem(at);
+    const k = keyOf(item);
+    let moved = false;
+    if (key === "ArrowLeft" || key === "ArrowRight") moved = nudgeItem(shelf.id, k, key === "ArrowRight" ? 1 : -1);
+    else {
+      const row = (item.row ?? 0) + (key === "ArrowDown" ? 1 : -1);
+      if (row >= 0 && row < ROWS) {
+        placeItem(shelf.id, k, row, item.x ?? 0);
+        moved = true;
+      }
+    }
+    const now = shelf.items.find((x) => keyOf(x) === k);
+    if (moved && now) say(`${nameOf(now)}を${placeText(now)}に移動しました`);
+    void focusKey(k);
   }
 
   function onItemKey(e: KeyboardEvent, i: number) {
@@ -198,9 +239,12 @@
         return;
     }
     e.preventDefault();
+    if (move && e.key.startsWith("Arrow")) {
+      moveByKey(i, e.key);
+      return;
+    }
     if (target === null || target < 0 || target >= n) return;
-    if (move) moveTo(i, target);
-    else focusItem(target);
+    focusItem(target);
   }
 
   /* ---- ドラッグ&ドロップ ---- */
@@ -213,9 +257,10 @@
     offY: number;
     x: number;
     y: number;
-    /** 落とし先: 本棚と、並べ替え前の配列での挿入位置 */
-    target: { shelf: string; at: number } | null;
-    marker: { left: number; top: number; height: number } | null;
+    /** 落とし先: 本棚と、その本棚の段・位置（別の本棚なら空いている所へ） */
+    target: { shelf: string; row?: number; x?: number } | null;
+    /** 落ちる位置の枠（本棚の中の座標） */
+    marker: { left: number; top: number; width: number } | null;
   }
 
   let drag = $state<Drag | null>(null);
@@ -224,7 +269,6 @@
   let scroller: HTMLElement | undefined = $state();
   let ghostLayer: HTMLElement | undefined = $state();
   let raf = 0;
-  const BOARD = 18; // 棚板の厚さ（CSS の --board と同じ）
 
   function onPointerDown(e: PointerEvent, i: number) {
     if (e.button !== 0 || drag) return;
@@ -277,7 +321,7 @@
     const side = hit?.closest<HTMLElement>("[data-drop-shelf]");
     if (side) {
       const id = side.dataset.dropShelf!;
-      drag.target = id === shelf.id ? null : { shelf: id, at: Infinity };
+      drag.target = id === shelf.id ? null : { shelf: id };
       drag.marker = null;
       return;
     }
@@ -286,40 +330,13 @@
       drag.marker = null;
       return;
     }
-    const els = itemEls();
+    // 指している段と、ゴーストの左端の位置
     const base = listEl.getBoundingClientRect();
-    const rel = (r: DOMRect) => ({ left: r.left - base.left, top: r.top - base.top, height: r.height });
-    // 指している段（項目の上端〜棚板の下端）
-    const row = els.map((el, i) => ({ i, r: el.getBoundingClientRect() })).filter(({ r }) => y >= r.top - 14 && y <= r.bottom + BOARD);
-    let at: number;
-    let marker: Drag["marker"];
-    if (!els.length) {
-      at = 0;
-      marker = { left: 16, top: 14, height: 180 };
-    } else if (!row.length) {
-      const first = els[0].getBoundingClientRect();
-      if (y < first.top) {
-        at = 0;
-        marker = { ...rel(first), left: rel(first).left - 3 };
-      } else {
-        at = els.length;
-        const last = els[els.length - 1].getBoundingClientRect();
-        marker = { ...rel(last), left: rel(last).left + last.width + 1 };
-      }
-    } else {
-      const before = row.find(({ r }) => x < r.left + r.width / 2);
-      if (before) {
-        at = before.i;
-        marker = { ...rel(before.r), left: rel(before.r).left - 3 };
-      } else {
-        const last = row[row.length - 1];
-        at = last.i + 1;
-        marker = { ...rel(last.r), left: rel(last.r).left + last.r.width + 1 };
-      }
-    }
-    const noop = at === drag.index || at === drag.index + 1;
-    drag.target = noop ? null : { shelf: shelf.id, at };
-    drag.marker = noop ? null : marker;
+    const row = Math.max(0, Math.min(ROWS - 1, Math.floor((y - base.top) / ROW_H)));
+    const want = x - drag.offX - base.left - PAD;
+    const at = resolveX(shelf, drag.item, row, want, library.data.books);
+    drag.target = { shelf: shelf.id, row, x: at };
+    drag.marker = { left: PAD + at, top: row * ROW_H + TOP_GAP, width: itemWidth(drag.item, library.data.books) };
   }
 
   /** 端に近づけたら本棚を自動でスクロールする */
@@ -328,10 +345,14 @@
     const r = scroller.getBoundingClientRect();
     const edge = 48;
     let dy = 0;
+    let dx = 0;
     if (drag.y < r.top + edge && drag.y > r.top - edge) dy = -Math.ceil((r.top + edge - drag.y) / 4);
     else if (drag.y > r.bottom - edge && drag.y < r.bottom + edge) dy = Math.ceil((drag.y - (r.bottom - edge)) / 4);
-    if (dy) {
+    if (drag.x < r.left + edge && drag.x > r.left) dx = -Math.ceil((r.left + edge - drag.x) / 4);
+    else if (drag.x > r.right - edge && drag.x < r.right + edge) dx = Math.ceil((drag.x - (r.right - edge)) / 4);
+    if (dy || dx) {
       scroller.scrollTop += dy;
+      scroller.scrollLeft += dx;
       updateTarget();
     }
     raf = requestAnimationFrame(autoScroll);
@@ -355,12 +376,15 @@
     suppressClick = true;
     setTimeout(() => (suppressClick = false));
     if (!d.target) return;
-    const toName = library.data.shelves.find((s) => s.id === d.target!.shelf)?.name ?? "";
-    const at = moveItem(shelf.id, d.index, d.target.shelf, d.target.at);
-    if (d.target.shelf === shelf.id) {
-      say(`${nameOf(d.item)}を${at + 1}番目に移動しました`);
-      focusIndex = at;
+    const k = keyOf(d.item);
+    if (d.target.shelf === shelf.id && d.target.row !== undefined) {
+      placeItem(shelf.id, k, d.target.row, d.target.x ?? 0);
+      const now = shelf.items.find((x) => keyOf(x) === k);
+      if (now) say(`${nameOf(now)}を${placeText(now)}に移動しました`);
+      focusIndex = Math.max(0, shelf.items.findIndex((x) => keyOf(x) === k));
     } else {
+      const toName = library.data.shelves.find((s) => s.id === d.target!.shelf)?.name ?? "";
+      moveToShelf(shelf.id, k, d.target.shelf);
       say(`${nameOf(d.item)}を「${toName}」へ移動しました`);
     }
   }
@@ -427,7 +451,7 @@
 
   type DialogState =
     | { type: "colors"; bookId: string }
-    | { type: "tag"; tag?: TagItem; at: number }
+    | { type: "tag"; tag?: TagItem; pos?: { row: number; x: number } }
     | { type: "move"; index: number }
     | { type: "info"; bookId: string }
     | { type: "deleteBook"; bookId: string }
@@ -452,8 +476,9 @@
   }
   const closeDialog = () => (dialog = null);
 
-  function openTagDialog(tag: TagItem | undefined, from: HTMLElement | null, at = shelf.items.length) {
-    openDialog({ type: "tag", tag, at }, from);
+  /** 札の作成・編集。pos を省くと空いている所に並べる */
+  function openTagDialog(tag: TagItem | undefined, from: HTMLElement | null, pos?: { row: number; x: number }) {
+    openDialog({ type: "tag", tag, pos }, from);
   }
 
   function showMenu(e: MouseEvent | null, anchor: HTMLElement, label: string, items: MenuEntry[]) {
@@ -502,7 +527,10 @@
       },
       { label: "色を設定…", onselect: () => openDialog({ type: "colors", bookId: item.bookId }, btn) },
       { label: "別の本棚へ移動…", disabled: !multi, onselect: () => openDialog({ type: "move", index: i }, btn) },
-      { label: "札をこの後ろに追加…", onselect: () => openTagDialog(undefined, btn, i + 1) },
+      {
+        label: "札をこの右に追加…",
+        onselect: () => openTagDialog(undefined, btn, { row: item.row ?? 0, x: (item.x ?? 0) + itemWidth(item, library.data.books) + GAP }),
+      },
       { label: "書誌情報", onselect: () => openDialog({ type: "info", bookId: item.bookId }, btn) },
       "sep",
       { label: "削除…", danger: true, onselect: () => openDialog({ type: "deleteBook", bookId: item.bookId }, btn) },
@@ -522,11 +550,15 @@
     ]);
   }
 
+  /** 本棚の何も無い所の右クリック: その位置に札を置ける */
   function onCaseContext(e: MouseEvent) {
-    if ((e.target as HTMLElement).closest("li")) return;
+    if ((e.target as HTMLElement).closest("li") || !listEl) return;
     e.preventDefault();
+    const base = listEl.getBoundingClientRect();
+    const row = Math.max(0, Math.min(ROWS - 1, Math.floor((e.clientY - base.top) / ROW_H)));
+    const x = Math.max(0, e.clientX - base.left - PAD - 20);
     showMenu(e, e.currentTarget as HTMLElement, "本棚のメニュー", [
-      { label: "札を追加…", onselect: () => openTagDialog(undefined, null) },
+      { label: `札をここに追加…（${row + 1}段目）`, onselect: () => openTagDialog(undefined, null, { row, x }) },
     ]);
   }
 
@@ -549,7 +581,7 @@
     if (!dest) return;
     const item = shelf.items[index];
     const name = library.data.shelves.find((s) => s.id === dest)?.name ?? "";
-    moveItem(shelf.id, index, dest, Infinity);
+    moveToShelf(shelf.id, keyOf(item), dest);
     closeDialog();
     say(`${nameOf(item)}を「${name}」へ移動しました`);
     if (shelf.items.length) focusItem(Math.min(index, shelf.items.length - 1));
@@ -630,15 +662,26 @@
       {/if}
     </header>
 
-    <div class="scroller" bind:this={scroller}>
+    <div class="scroller" bind:this={scroller} bind:clientWidth={viewWidth}>
       <p id="shelf-help" class="help">
-        本を押すと読めます。ドラッグで並べ替え、左の本棚へドロップで移動できます。キーボードでは矢印キーで選び、Ctrl＋矢印で移動、Shift＋F10 でメニューを開きます。
+        本を押すと読めます。本や札はドラッグで3段のどこにでも置け、左の本棚へドロップすると別の本棚へ移せます。キーボードでは矢印キーで選び、Ctrl＋←→で左右へ、Ctrl＋↑↓で上下の段へ動かし、Shift＋F10 でメニューを開きます。
       </p>
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <ul class="case" class:dragging={!!drag} bind:this={listEl} aria-label="本棚「{shelf.name}」" aria-describedby="shelf-help" oncontextmenu={onCaseContext}>
+      <ul
+        class="case"
+        class:dragging={!!drag}
+        bind:this={listEl}
+        style:width="{caseWidth}px"
+        aria-label="本棚「{shelf.name}」（3段）"
+        aria-describedby="shelf-help"
+        oncontextmenu={onCaseContext}
+      >
         {#each shelf.items as item, i (item.kind === "book" ? item.bookId : item.id)}
           {@const b = item.kind === "book" ? library.data.books[item.bookId] : null}
           <li
+            style:left="{PAD + (item.x ?? 0)}px"
+            style:top="{(item.row ?? 0) * ROW_H + TOP_GAP}px"
+            style:width="{itemWidth(item, library.data.books)}px"
             class:dim={!matches(item)}
             class:lifted={drag?.index === i}
             class:missing={item.kind === "book" && library.missing[item.bookId]}
@@ -688,7 +731,14 @@
           </li>
         {/each}
         {#if drag?.marker}
-          <span class="marker" aria-hidden="true" style:left="{drag.marker.left}px" style:top="{drag.marker.top}px" style:height="{drag.marker.height}px"></span>
+          <span
+            class="drop-spot"
+            aria-hidden="true"
+            style:left="{drag.marker.left}px"
+            style:top="{drag.marker.top}px"
+            style:width="{drag.marker.width}px"
+            style:height="{ITEM_H}px"
+          ></span>
         {/if}
       </ul>
       {#if !shelf.items.length}
@@ -718,7 +768,7 @@
     onsave={(v) => {
       if (d.tag) updateTag(d.tag.id, v);
       else {
-        addTag(shelf.id, d.at, v);
+        addTag(shelf.id, v, d.pos);
         say(`札「${v.text}」を追加しました`);
       }
     }}
@@ -847,6 +897,8 @@
     height: 100%;
     display: grid;
     grid-template-columns: 240px 1fr;
+    /* 高さを画面に収め、はみ出す分は本棚の中でスクロールさせる */
+    grid-template-rows: minmax(0, 1fr);
     background: var(--wood-100);
   }
   .sidebar {
@@ -997,17 +1049,13 @@
     font-size: 13px;
     color: var(--ink-muted);
   }
-  /* 本棚: 1段 = 上の隙間 14px + 本 180px + 棚板 18px */
+  /* 本棚: 3段。1段 = 上の隙間 14px + 本 180px + 棚板 18px。本と札は段の中の好きな位置に置く */
   .case {
     position: relative;
     list-style: none;
     margin: 0;
-    padding: 0 16px;
-    min-height: var(--row);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    column-gap: 2px;
+    padding: 0;
+    height: calc(var(--row) * 3);
     border: 14px solid var(--wood-700);
     border-top-width: 16px;
     border-bottom-width: 0;
@@ -1022,17 +1070,14 @@
       ),
       linear-gradient(#e3d2bb, #efe3d2);
     box-shadow: inset 0 8px 12px -8px rgb(0 0 0 / 0.35);
+    box-sizing: content-box;
   }
   .case li {
+    position: absolute;
     height: 180px;
-    margin: 14px 0 var(--board);
     display: flex;
     align-items: flex-end;
     transition: opacity 0.15s;
-  }
-  .case li:has(:global(.cover)),
-  .case li:has(:global(.tag)) {
-    margin-inline: 6px;
   }
   .case li.dim {
     opacity: 0.3;
@@ -1087,13 +1132,12 @@
   .case.dragging .item:hover {
     transform: none;
   }
-  .marker {
+  /* 落ちる位置の枠 */
+  .drop-spot {
     position: absolute;
-    width: 4px;
-    margin-left: -1px;
-    background: var(--color-primary);
-    border-radius: 2px;
-    box-shadow: 0 0 0 2px #fff;
+    border: 3px dashed var(--color-primary);
+    border-radius: 4px;
+    background: rgb(11 95 165 / 0.12);
     pointer-events: none;
   }
   .empty {

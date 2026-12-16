@@ -194,6 +194,10 @@
     overflow: auto;
     padding: 24px 32px;
   }
+  /* 大きな画面でも横に広がりすぎないように */
+  .search > :global(*) {
+    max-width: 1200px;
+  }
   h1 {
     margin: 0 0 4px;
     font-size: 24px;

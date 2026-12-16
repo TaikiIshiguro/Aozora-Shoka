@@ -1,12 +1,15 @@
 /**
  * 書架データ（library.json）。仕様書 3.2 の構造。
- * 本は必ずどれか1つの本棚に1回だけ並ぶ。並び順は items の配列順。
+ * 本は必ずどれか1つの本棚に1回だけ並ぶ。本棚は3段で、本と札は段と横位置を持つ（shelf/layout.ts）。
+ * items の配列順は読む順（上の段から、左から）に保つ。
  */
 import type { BookMeta } from "./api";
 import { deleteBook, listBooks } from "./api";
 import { forgetAnnotations } from "./annotations.svelte";
 import { contrastRatio } from "./reader/contrast";
 import { cancelWrite, readJson, writeJson, writeJsonDebounced } from "./storage";
+import { appendPos, cascade, keyOf, layoutMissing, nudge, placeAt, sortItems } from "./shelf/layout";
+export { spineWidth } from "./shelf/layout";
 
 export interface BookEntry {
   bookId: string;
@@ -31,12 +34,17 @@ export interface TagItem {
   text: string;
   color: string;
   style: TagStyle;
+  /** 段（0〜2）と、段の左端からの位置（px） */
+  row?: number;
+  x?: number;
 }
 
 export interface BookItem {
   kind: "book";
   bookId: string;
   faceOut: boolean;
+  row?: number;
+  x?: number;
 }
 
 export type ShelfItem = BookItem | TagItem;
@@ -103,6 +111,8 @@ export async function loadLibrary(): Promise<void> {
       }
     }
   }
+  // 位置を持たない本・札（以前の形式や、読み込んだデータ）を並べる
+  for (const sh of d.shelves) if (layoutMissing(sh, d.books)) changed = true;
   library.loaded = true;
   if (changed) save();
 }
@@ -136,7 +146,7 @@ function addBookEntry(meta: BookMeta, persist = true) {
     addedAt: prev?.addedAt ?? (meta.importedAt || Date.now()),
   };
   delete library.missing[meta.id];
-  if (!shelfOf(meta.id)) currentShelf().items.push({ kind: "book", bookId: meta.id, faceOut: false });
+  if (!shelfOf(meta.id)) appendItem(currentShelf(), { kind: "book", bookId: meta.id, faceOut: false });
   if (persist) save();
 }
 
@@ -174,6 +184,15 @@ export async function replaceLibrary(data: Library): Promise<void> {
   await writeJson("library", $state.snapshot(library.data));
 }
 
+/** 本棚の空いている所（収まる最初の段の右端）に並べる */
+function appendItem(shelf: Shelf, item: ShelfItem) {
+  const p = appendPos(shelf, item, library.data.books);
+  item.row = p.row;
+  item.x = p.x;
+  shelf.items.push(item);
+  sortItems(shelf);
+}
+
 /* ---- 本棚 ---- */
 
 export function addShelf(name: string): string {
@@ -197,7 +216,7 @@ export function deleteShelf(id: string, moveTo: string): void {
   const i = d.shelves.findIndex((s) => s.id === id);
   const dest = d.shelves.find((s) => s.id === moveTo);
   if (i < 0 || !dest || dest.id === id || d.shelves.length < 2) return;
-  dest.items.push(...d.shelves[i].items.filter((x) => x.kind === "book"));
+  for (const b of d.shelves[i].items.filter((x) => x.kind === "book")) appendItem(dest, { ...b, row: undefined, x: undefined });
   d.shelves.splice(i, 1);
   if (d.current === id) d.current = dest.id;
   save();
@@ -213,29 +232,58 @@ export function moveShelf(id: string, delta: number): void {
   save();
 }
 
-/* ---- 本・札の並べ替え ---- */
+/* ---- 本・札の配置 ---- */
 
-/**
- * from の index 番目を to の「並べ替え前の配列で index の位置」へ移す。
- * 同じ本棚の中なら移動元を抜いた分を詰める。戻り値は移動後の位置。
- */
-export function moveItem(fromId: string, from: number, toId: string, to: number): number {
-  const d = library.data;
-  const src = d.shelves.find((s) => s.id === fromId);
-  const dst = d.shelves.find((s) => s.id === toId);
-  if (!src || !dst || from < 0 || from >= src.items.length) return from;
-  let at = Math.max(0, Math.min(to, dst.items.length));
-  if (src === dst && at > from) at -= 1;
-  if (src === dst && at === from) return from;
-  const [item] = src.items.splice(from, 1);
-  dst.items.splice(at, 0, item);
+function findItem(shelf: Shelf, key: string): ShelfItem | undefined {
+  return shelf.items.find((i) => keyOf(i) === key);
+}
+const shelfById = (id: string) => library.data.shelves.find((s) => s.id === id);
+
+/** 本棚の中の指定の段・位置へ置く（重なった右側のものは押しのける） */
+export function placeItem(shelfId: string, key: string, row: number, x: number): void {
+  const sh = shelfById(shelfId);
+  const item = sh && findItem(sh, key);
+  if (!sh || !item) return;
+  const from = item.row ?? 0;
+  placeAt(sh, item, row, x, library.data.books);
+  if (from !== row) cascade(sh, from, library.data.books);
   save();
-  return at;
+}
+
+/** 別の本棚へ移す（移した先の空いている所に並べる） */
+export function moveToShelf(fromId: string, key: string, toId: string): void {
+  const src = shelfById(fromId);
+  const dst = shelfById(toId);
+  const item = src && findItem(src, key);
+  if (!src || !dst || !item || src === dst) return;
+  src.items = src.items.filter((i) => i !== item);
+  appendItem(dst, { ...$state.snapshot(item), row: undefined, x: undefined } as ShelfItem);
+  save();
+}
+
+/** キーボードで左右に動かす（隣にくっついていれば入れ替える） */
+export function nudgeItem(shelfId: string, key: string, dir: 1 | -1): boolean {
+  const sh = shelfById(shelfId);
+  const item = sh && findItem(sh, key);
+  if (!sh || !item) return false;
+  const moved = nudge(sh, item, dir, library.data.books);
+  if (moved) save();
+  return moved;
+}
+
+/** 幅が変わったもの（面陳・札の文字）の右側を詰め直す */
+function reflow(item: ShelfItem) {
+  for (const sh of library.data.shelves) if (sh.items.includes(item)) cascade(sh, item.row ?? 0, library.data.books, item);
 }
 
 export function setFaceOut(bookId: string, on: boolean): void {
   for (const s of library.data.shelves) {
-    for (const i of s.items) if (i.kind === "book" && i.bookId === bookId) i.faceOut = on;
+    for (const i of s.items) {
+      if (i.kind === "book" && i.bookId === bookId) {
+        i.faceOut = on;
+        reflow(i);
+      }
+    }
   }
   save();
 }
@@ -249,11 +297,16 @@ export function setBookColors(bookId: string, cover?: string, title?: string): v
   save();
 }
 
-export function addTag(shelfId: string, at: number, tag: Omit<TagItem, "kind" | "id">): string {
-  const s = library.data.shelves.find((s) => s.id === shelfId);
+/** 札を加える。pos を省くと空いている所に並べる */
+export function addTag(shelfId: string, tag: Omit<TagItem, "kind" | "id" | "row" | "x">, pos?: { row: number; x: number }): string {
+  const sh = shelfById(shelfId);
   const id = newId("tag");
-  if (!s) return id;
-  s.items.splice(Math.max(0, Math.min(at, s.items.length)), 0, { kind: "tag", id, ...tag });
+  if (!sh) return id;
+  const item: TagItem = { kind: "tag", id, ...tag };
+  if (pos) {
+    sh.items.push(item);
+    placeAt(sh, sh.items[sh.items.length - 1], pos.row, pos.x, library.data.books);
+  } else appendItem(sh, item);
   save();
   return id;
 }
@@ -261,7 +314,10 @@ export function addTag(shelfId: string, at: number, tag: Omit<TagItem, "kind" | 
 export function updateTag(id: string, patch: Partial<Omit<TagItem, "kind" | "id">>): void {
   for (const s of library.data.shelves) {
     const t = s.items.find((i): i is TagItem => i.kind === "tag" && i.id === id);
-    if (t) Object.assign(t, patch);
+    if (t) {
+      Object.assign(t, patch);
+      reflow(t);
+    }
   }
   save();
 }
@@ -293,15 +349,6 @@ export async function removeBook(bookId: string): Promise<void> {
 /* ---- 見た目 ---- */
 
 export const SPINE_HEIGHT = 180;
-
-/**
- * 背表紙の幅: 文字数の対数で 24〜64px（5,000字→24px、50,000字→44px、500,000字→64px）。
- * 最小 24px は押せる部分の大きさの基準（WCAG 2.2 達成基準 2.5.8）に合わせたもの。
- */
-export function spineWidth(chars: number): number {
-  const t = (Math.log10(Math.max(chars, 1)) - Math.log10(5000)) / 2;
-  return Math.round(24 + 40 * Math.min(1, Math.max(0, t)));
-}
 
 /** 自動配色（表紙色・文字色）。どの組もコントラスト比 4.5:1 以上 */
 export const AUTO_COLORS: [string, string][] = [
