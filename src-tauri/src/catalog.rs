@@ -38,6 +38,11 @@ pub struct Work {
 }
 
 impl Work {
+    /// 題名・読み・著者名・著者の読みを正規化した検索用の文字列
+    pub fn search_key(&self) -> &str {
+        &self.key_all
+    }
+
     pub fn authors(&self) -> String {
         let names: Vec<&str> = self.persons.iter().filter(|p| p.role == "著者").map(|p| p.name.as_str()).collect();
         if names.is_empty() {

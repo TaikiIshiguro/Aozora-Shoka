@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Reader from "./lib/reader/Reader.svelte";
-  import BookList from "./lib/shelf/BookList.svelte";
+  import ShelfView from "./lib/shelf/ShelfView.svelte";
   import SearchView from "./lib/search/SearchView.svelte";
   import SettingsView from "./lib/settings/SettingsView.svelte";
   import { onFileDrop, readBook } from "./lib/api";
@@ -22,7 +22,7 @@
   let dropping = $state(false);
   let fullscreen = $state(false);
   let notice = $state("");
-  let shelfView: BookList | undefined = $state();
+  let shelfView: ShelfView | undefined = $state();
   let seq = 0;
 
   onMount(() => {
@@ -44,8 +44,14 @@
     };
   });
 
-  async function openBook(bookId: string) {
+  /** 本を開く。newTab でなければ、既に開いているタブがあればそこへ切り替える */
+  async function openBook(bookId: string, newTab = false) {
     notice = "";
+    const open = !newTab && tabs.find((t) => t.bookId === bookId);
+    if (open) {
+      activeId = open.id;
+      return;
+    }
     try {
       const html = await readBook(bookId);
       const entry = library.data.books[bookId];
@@ -57,6 +63,11 @@
     } catch (e) {
       notice = String(e);
     }
+  }
+
+  /** 削除された本のタブを閉じる */
+  function closeBookTabs(bookId: string) {
+    for (const t of tabs.filter((t) => t.bookId === bookId)) closeTab(t.id);
   }
 
   function openSearch() {
@@ -174,7 +185,7 @@
   {#each tabs as tab (tab.id)}
     <div class="tabpanel" id="panel-{tab.id}" role="tabpanel" aria-labelledby="tabbtn-{tab.id}" hidden={tab.id !== activeId}>
       {#if tab.kind === "shelf"}
-        <BookList bind:this={shelfView} onOpen={openBook} onSearch={openSearch} {info} />
+        <ShelfView bind:this={shelfView} onOpen={openBook} onSearch={openSearch} onDeleted={closeBookTabs} {info} />
       {:else if tab.kind === "search"}
         <SearchView onOpen={openBook} />
       {:else if tab.kind === "settings"}

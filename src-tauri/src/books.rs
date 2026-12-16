@@ -32,6 +32,9 @@ pub struct BookMeta {
     /// "xhtml" | "text"
     pub format: String,
     pub imported_at: u64,
+    /// 書架内検索用の読み（作品リストにある場合のみ。正規化済み）
+    #[serde(default)]
+    pub yomi: String,
 }
 
 pub enum SourceKind {
@@ -188,6 +191,7 @@ impl Library {
                 _ => "text".into(),
             },
             imported_at: now_ms(),
+            yomi: work.map(|w| w.search_key().to_string()).unwrap_or_default(),
         };
         let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
         fs::write(dir.join("meta.json"), json).map_err(|e| e.to_string())?;
@@ -196,6 +200,19 @@ impl Library {
 
     pub fn content(&self, id: &str) -> Result<String, String> {
         fs::read_to_string(self.dir(id)?.join("content.html")).map_err(|_| "本文が見つかりません。取り込み直してください".into())
+    }
+
+    /// 本を削除する（本文・原本・書誌情報と、しおり等の読書データ）
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let dir = self.dir(id)?;
+        if dir.exists() {
+            fs::remove_dir_all(&dir).map_err(|e| format!("本を削除できません: {e}"))?;
+        }
+        let ann = self.root.join("annotations");
+        for ext in ["json", "json.bak", "json.tmp"] {
+            let _ = fs::remove_file(ann.join(format!("{id}.{ext}")));
+        }
+        Ok(())
     }
 
     /// 取り込み済みの本の書誌情報をすべて読む（library.json の再構築用）
@@ -209,6 +226,28 @@ impl Library {
 }
 
 /// ローカル取り込み用の本のID（作品IDが分からない場合は内容から）
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    #[test]
+    fn delete_removes_book_and_annotations() {
+        let root = std::env::temp_dir().join(format!("aozora-del-{}", now_ms()));
+        let lib = Library { root: root.clone() };
+        fs::create_dir_all(root.join("books/abc-1")).unwrap();
+        fs::write(root.join("books/abc-1/content.html"), "x").unwrap();
+        fs::create_dir_all(root.join("annotations")).unwrap();
+        fs::write(root.join("annotations/abc-1.json"), "{}").unwrap();
+        fs::write(root.join("annotations/abc-1.json.bak"), "{}").unwrap();
+        lib.delete("abc-1").unwrap();
+        assert!(!root.join("books/abc-1").exists());
+        assert!(!root.join("annotations/abc-1.json").exists());
+        assert!(!root.join("annotations/abc-1.json.bak").exists());
+        assert!(lib.delete("../x").is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
 pub fn local_id(bytes: &[u8]) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();

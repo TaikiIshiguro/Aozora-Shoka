@@ -280,6 +280,11 @@ fn list_books(storage: State<Storage>) -> Vec<BookMeta> {
     Library { root: storage.root().to_path_buf() }.list()
 }
 
+#[tauri::command]
+fn delete_book(storage: State<Storage>, id: String) -> Result<(), String> {
+    Library { root: storage.root().to_path_buf() }.delete(&id)
+}
+
 /// 開発用（examples/fetch.rs）: Tauri を介さずに取得処理を試す
 pub mod dev {
     pub use crate::books::Library;
@@ -325,7 +330,8 @@ pub fn run() {
             import_paths,
             read_book,
             list_books,
-            list_fonts
+            list_fonts,
+            delete_book
         ])
         .run(tauri::generate_context!())
         .expect("青空書架の起動に失敗しました");

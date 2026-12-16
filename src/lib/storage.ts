@@ -50,3 +50,10 @@ export function flushWrites(): Promise<unknown> {
   pending.clear();
   return Promise.all(jobs);
 }
+
+/** 保留中の書き込みを取り消す（削除したデータを書き戻さないため） */
+export function cancelWrite(name: string): void {
+  const p = pending.get(name);
+  if (p) clearTimeout(p.timer);
+  pending.delete(name);
+}

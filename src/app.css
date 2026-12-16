@@ -96,6 +96,14 @@ button {
 .btn-primary:hover {
   background: var(--color-primary-hover);
 }
+.btn-danger {
+  background: var(--error);
+  border-color: var(--error);
+  color: #fff;
+}
+.btn-danger:hover {
+  background: #9a1d23;
+}
 .btn-icon {
   display: inline-grid;
   place-items: center;

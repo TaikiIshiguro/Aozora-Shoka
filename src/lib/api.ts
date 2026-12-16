@@ -43,6 +43,8 @@ export interface BookMeta {
   cardUrl: string;
   format: string;
   importedAt: number;
+  /** 書架内検索用の読み（正規化済み。作品リストに無い本は空） */
+  yomi?: string;
 }
 
 export interface ImportResult {
@@ -98,6 +100,12 @@ export async function listBooks(): Promise<BookMeta[]> {
     importedAt: 0,
     ...b,
   })) as BookMeta[];
+}
+
+/** 本を削除する（本文・原本・読書データ） */
+export async function deleteBook(id: string): Promise<void> {
+  if (inTauri) return invoke("delete_book", { id });
+  localStorage.removeItem(`aozora:annotations/${id}`);
 }
 
 export async function onImportProgress(cb: (p: ImportProgress) => void): Promise<() => void> {

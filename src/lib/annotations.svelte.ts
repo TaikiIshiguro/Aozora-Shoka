@@ -53,3 +53,8 @@ export function loadAnnotations(bookId: string): Promise<Annotations> {
 export function saveAnnotations(bookId: string, a: Annotations): void {
   writeJsonDebounced(`annotations/${bookId}`, $state.snapshot(a));
 }
+
+/** 本の削除時にキャッシュを捨てる */
+export function forgetAnnotations(bookId: string): void {
+  cache.delete(bookId);
+}
