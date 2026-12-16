@@ -10,10 +10,22 @@
   import PageSlot from "./PageSlot.svelte";
   import { computeGeometry } from "./layout";
   import SettingsForm from "./SettingsForm.svelte";
-  import { Paginator, buildToc, splitChunks } from "./paginate";
+  import { Paginator, buildToc, chunkText, sliceStart, splitChunks } from "./paginate";
   import { DEFAULT_SETTINGS, paperColors, type ReaderSettings } from "./settings";
-  import { loadAnnotations, saveAnnotations, type Annotations } from "../annotations.svelte";
+  import {
+    loadAnnotations,
+    newAnnotationId,
+    saveAnnotations,
+    type Annotations,
+    type Highlight,
+    type HighlightColor,
+  } from "../annotations.svelte";
   import { diffFromDefaults, loadPrefs, prefs, savePrefs } from "../prefs.svelte";
+  import { clearOwner, colorLabel, domRange, pageFlow, rangeOffsets, setOwnerRanges } from "./annot";
+  import AnnotPop from "./AnnotPop.svelte";
+  import BookmarkList from "./BookmarkList.svelte";
+  import HighlightList from "./HighlightList.svelte";
+  import Modal from "../shelf/Modal.svelte";
 
   let {
     bookId,
@@ -40,7 +52,9 @@
   const chunkBase: number[] = [];
   chunks.forEach((_, i) => chunkBase.push(i === 0 ? 0 : chunkBase[i - 1] + chunks[i - 1].units));
   const toc = buildToc(chunks, chunkBase);
-  let ann: Annotations | null = null;
+  const totalUnits = chunkBase[chunks.length - 1] + chunks[chunks.length - 1].units;
+  /** 同じ本を開いている他のタブと共有する読書データ（しおり・ハイライトもここ） */
+  let ann = $state.raw<Annotations | null>(null);
 
   let settings = $state<ReaderSettings>({ ...DEFAULT_SETTINGS });
   let viewW = $state(0);
@@ -56,7 +70,10 @@
   let pos = $state<Pos>({ chunk: 0, page: 0 });
   let turn = $state<Turn | null>(null);
   let panelOpen = $state(false);
-  let panelTab = $state<"toc" | "settings">("settings");
+  type PanelTab = "toc" | "bookmarks" | "highlights" | "settings";
+  let panelTab = $state<PanelTab>("settings");
+  /** 「目次・しおり・メモ」で最後に開いた面 */
+  let navTab = $state<Exclude<PanelTab, "settings">>("toc");
   let loaded = $state(false);
   /** 次の再レイアウトで移動する位置（本全体の文字オフセット） */
   let pendingOffset: number | null = null;
@@ -104,6 +121,7 @@
       gen++;
       cancelIdleCallback(idleHandle);
       paginator?.destroy();
+      clearOwner(owner);
     };
   });
 
@@ -193,6 +211,13 @@
     return paginator && !layingOut ? paginator.pageHtml(c, page) : "";
   }
 
+  /** ページ先頭の、本全体での文字オフセット（描画される切り出しの実際の先頭） */
+  function pageBase(c: number, page: number): number {
+    void version;
+    if (!paginator || layingOut) return 0;
+    return chunkBase[c] + sliceStart(chunks[c], paginator.pageStart(c, page));
+  }
+
   /** 見開きではチャンク（章）の先頭ページを右（横書きは左）に揃える */
   function alignPage(p: number): number {
     return ppv === 2 ? p - (p % 2) : p;
@@ -267,13 +292,304 @@
     return idx;
   });
 
-  function openPanel(tab: "toc" | "settings") {
-    if (panelOpen && panelTab === tab) panelOpen = false;
-    else {
-      panelTab = tab;
-      panelOpen = true;
-    }
+  /** 「目次・しおり・メモ」「表示設定」ボタン: 開いていれば閉じる */
+  function togglePanel(kind: "nav" | "settings") {
+    const isOpen = panelOpen && (kind === "settings" ? panelTab === "settings" : panelTab !== "settings");
+    if (isOpen) panelOpen = false;
+    else showPanel(kind === "settings" ? "settings" : navTab);
   }
+  function showPanel(tab: PanelTab) {
+    panelTab = tab;
+    if (tab !== "settings") navTab = tab;
+    panelOpen = true;
+  }
+
+  // ---- 位置の表示（％・位置バーの印） ----
+  function chunkOf(off: number): number {
+    return chunkOfOffset(off);
+  }
+  /** 本全体の文字オフセット → 全体でのページ番号（未計測の章は推定） */
+  function globalPageOf(off: number): number {
+    void version;
+    if (!paginator || layingOut) return 0;
+    const c = chunkOf(off);
+    const local = off - chunkBase[c];
+    const st = paginator.starts[c];
+    if (paginator.done[c] || st[st.length - 1] > local) return offsets[c] + paginator.pageOf(c, local);
+    return offsets[c] + Math.min(pages[c] - 1, Math.floor(local / paginator.perPage));
+  }
+  const percentOf = (off: number) => Math.round((off / Math.max(1, totalUnits)) * 1000) / 10;
+
+  /** [from, to) の本文（章をまたいでもよい） */
+  function textOf(from: number, to: number, max = Infinity): string {
+    let out = "";
+    for (let c = chunkOf(from); c < chunks.length && chunkBase[c] < to && out.length < max; c++) {
+      const a = Math.max(0, from - chunkBase[c]);
+      const b = Math.min(chunks[c].units, to - chunkBase[c]);
+      out += (out ? " " : "") + chunkText(chunks[c], a, b, max - out.length);
+    }
+    return out.length > max ? out.slice(0, max) + "…" : out;
+  }
+
+  // ---- しおり ----
+  /** 今見ている範囲（見開きなら2ページ分）[開始, 終了) */
+  const viewRange = $derived.by((): [number, number] => {
+    void version;
+    if (!paginator || layingOut) return [0, 0];
+    const st = paginator.starts[pos.chunk];
+    const last = pos.page + ppv;
+    const end = last < st.length ? st[last] : chunks[pos.chunk].units;
+    return [chunkBase[pos.chunk] + st[pos.page], chunkBase[pos.chunk] + end];
+  });
+  const viewBookmarks = $derived(
+    (ann?.bookmarks ?? []).filter((b) => b.at.offset >= viewRange[0] && b.at.offset < viewRange[1]),
+  );
+  let editBookmark = $state<string | null>(null);
+  let announce = $state("");
+  function say(s: string) {
+    announce = "";
+    setTimeout(() => (announce = s), 30);
+  }
+
+  function toggleBookmark() {
+    if (!ann || layingOut) return;
+    if (viewBookmarks.length) {
+      const ids = new Set(viewBookmarks.map((b) => b.id));
+      ann.bookmarks = ann.bookmarks.filter((b) => !ids.has(b.id));
+      saveAnnotations(bookId, ann);
+      say("しおりを外しました");
+      return;
+    }
+    const at = viewRange[0];
+    const name = textOf(at, at + 60, 24) || `${globalPage + 1}ページ`;
+    const id = newAnnotationId("bm");
+    ann.bookmarks.push({ id, name, at: { offset: at }, createdAt: Date.now() });
+    saveAnnotations(bookId, ann);
+    say("しおりを挟みました。名前を入力して Enter で決定できます");
+    showPanel("bookmarks");
+    editBookmark = id;
+  }
+
+  function renameBookmark(id: string, name: string) {
+    const b = ann?.bookmarks.find((x) => x.id === id);
+    if (!b || !ann) return;
+    b.name = name;
+    saveAnnotations(bookId, ann);
+  }
+  function deleteBookmark(id: string) {
+    if (!ann) return;
+    ann.bookmarks = ann.bookmarks.filter((b) => b.id !== id);
+    saveAnnotations(bookId, ann);
+    say("しおりを削除しました");
+  }
+
+  // ---- ハイライト・メモ ----
+  const owner = `reader-${Math.random().toString(36).slice(2)}`;
+  /** 表示中のハイライトの範囲（クリック判定用） */
+  let visibleHl: { id: string; ranges: Range[] }[] = [];
+  /** メモの印（.viewport 内の座標） */
+  let memoMarks = $state<{ id: string; x: number; y: number; note: string }[]>([]);
+  let viewportEl: HTMLDivElement;
+
+  $effect(() => {
+    void pos;
+    void version;
+    void turn;
+    void viewW;
+    void viewH;
+    const hs = ann ? ($state.snapshot(ann.highlights) as Highlight[]) : [];
+    const show = active && !layingOut;
+    untrack(() => drawHighlights(hs, show));
+  });
+
+  function drawHighlights(hs: Highlight[], show: boolean) {
+    const byColor = new Map<HighlightColor, Range[]>();
+    const vis: typeof visibleHl = [];
+    const marks: typeof memoMarks = [];
+    if (show && root) {
+      const vp = viewportEl.getBoundingClientRect();
+      for (const el of root.querySelectorAll<HTMLElement>(".stage .flow[data-base]")) {
+        const pf = pageFlow(el);
+        for (const h of hs) {
+          const r = domRange(pf, h.range[0].offset, h.range[1].offset);
+          if (!r) continue;
+          (byColor.get(h.color) ?? byColor.set(h.color, []).get(h.color)!).push(r);
+          const v = vis.find((x) => x.id === h.id);
+          if (v) v.ranges.push(r);
+          else vis.push({ id: h.id, ranges: [r] });
+          // メモの印は、ハイライトの終わりがこのページにあるとき、その位置に
+          if (h.note && !turn && h.range[1].offset <= pf.base + pf.total) {
+            const rects = r.getClientRects();
+            const last = rects[rects.length - 1];
+            if (last) {
+              marks.push({
+                id: h.id,
+                note: h.note,
+                x: last.right - vp.left,
+                y: (geo.vertical ? last.bottom : last.top) - vp.top,
+              });
+            }
+          }
+        }
+      }
+    }
+    visibleHl = vis;
+    memoMarks = marks;
+    setOwnerRanges(owner, byColor);
+  }
+
+  interface Pop {
+    mode: "new" | "edit";
+    x: number;
+    y: number;
+    below: boolean;
+    s: number;
+    e: number;
+    id?: string;
+    focus: boolean;
+  }
+  let pop = $state<Pop | null>(null);
+  let popReturn: HTMLElement | null = null;
+
+  /** ミニツールバーの位置（.reader 内の座標）。上に余裕がなければ下に出す */
+  function popAt(rect: DOMRect): { x: number; y: number; below: boolean } {
+    const r = root.getBoundingClientRect();
+    const below = rect.top - r.top < 90;
+    const x = Math.max(150, Math.min(r.width - 150, rect.left + rect.width / 2 - r.left));
+    return { x, y: (below ? rect.bottom : rect.top) - r.top, below };
+  }
+
+  /** 本文の選択が終わったらミニツールバーを出す */
+  function onSelectionEnd(byKeyboard = false) {
+    const sel = getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    if (!root.querySelector(".stage")?.contains(range.commonAncestorContainer)) return;
+    const o = rangeOffsets(range);
+    if (!o) return;
+    popReturn = byKeyboard ? (document.activeElement as HTMLElement) : null;
+    pop = { mode: "new", ...popAt(range.getBoundingClientRect()), s: o[0], e: o[1], focus: byKeyboard };
+  }
+
+  $effect(() => {
+    const onChange = () => {
+      if (pop?.mode === "new" && getSelection()?.isCollapsed) pop = null;
+    };
+    document.addEventListener("selectionchange", onChange);
+    return () => document.removeEventListener("selectionchange", onChange);
+  });
+
+  function closePop() {
+    pop = null;
+    getSelection()?.removeAllRanges();
+    if (popReturn?.isConnected) popReturn.focus();
+    popReturn = null;
+  }
+
+  function openHighlightPop(id: string, rect: DOMRect, focus: boolean) {
+    const h = ann?.highlights.find((x) => x.id === id);
+    if (!h) return;
+    popReturn = focus ? (document.activeElement as HTMLElement) : null;
+    pop = { mode: "edit", ...popAt(rect), s: h.range[0].offset, e: h.range[1].offset, id, focus };
+  }
+
+  function addHighlight(s: number, e: number, color: HighlightColor, note?: string): string | null {
+    if (!ann) return null;
+    const h: Highlight = {
+      id: newAnnotationId("hl"),
+      range: [{ offset: s }, { offset: e }],
+      color,
+      text: textOf(s, e, 120),
+      createdAt: Date.now(),
+      ...(note ? { note } : {}),
+    };
+    ann.highlights.push(h);
+    saveAnnotations(bookId, ann);
+    return h.id;
+  }
+
+  function popColor(c: HighlightColor) {
+    if (!pop || !ann) return;
+    if (pop.mode === "new") {
+      addHighlight(pop.s, pop.e, c);
+      say(`${colorLabel(c)}の線を引きました`);
+    } else {
+      const h = ann.highlights.find((x) => x.id === pop!.id);
+      if (h) h.color = c;
+      saveAnnotations(bookId, ann);
+      say(`${colorLabel(c)}に変えました`);
+    }
+    closePop();
+  }
+
+  async function popCopy() {
+    if (!pop) return;
+    const text = textOf(pop.s, pop.e);
+    try {
+      await navigator.clipboard.writeText(text);
+      say("コピーしました");
+    } catch {
+      say("コピーできませんでした");
+    }
+    closePop();
+  }
+
+  function popDelete() {
+    if (pop?.id) deleteHighlight(pop.id);
+    closePop();
+  }
+
+  function deleteHighlight(id: string) {
+    if (!ann) return;
+    ann.highlights = ann.highlights.filter((h) => h.id !== id);
+    saveAnnotations(bookId, ann);
+    say("ハイライトを削除しました");
+  }
+
+  // メモの編集（新しい選択なら、保存したときに黄色のハイライトとして作る）
+  let memo = $state<{ id?: string; s: number; e: number; text: string; excerpt: string } | null>(null);
+  let memoReturn = $state.raw<HTMLElement | null>(null);
+  function popMemo() {
+    if (!pop) return;
+    const h = pop.id ? ann?.highlights.find((x) => x.id === pop!.id) : undefined;
+    memo = { id: pop.id, s: pop.s, e: pop.e, text: h?.note ?? "", excerpt: textOf(pop.s, pop.e, 80) };
+    memoReturn = popReturn;
+    pop = null;
+  }
+  function editMemo(id: string, from: HTMLElement | null) {
+    const h = ann?.highlights.find((x) => x.id === id);
+    if (!h) return;
+    memoReturn = from;
+    memo = { id, s: h.range[0].offset, e: h.range[1].offset, text: h.note ?? "", excerpt: h.text ?? textOf(h.range[0].offset, h.range[1].offset, 80) };
+  }
+  function saveMemo() {
+    if (!memo || !ann) return;
+    const note = memo.text.trim();
+    if (memo.id) {
+      const h = ann.highlights.find((x) => x.id === memo!.id);
+      if (h) {
+        if (note) h.note = note;
+        else delete h.note;
+      }
+      saveAnnotations(bookId, ann);
+    } else if (note) {
+      addHighlight(memo.s, memo.e, "yellow", note);
+    }
+    getSelection()?.removeAllRanges();
+    say(note ? "メモを保存しました" : "メモを消しました");
+    memo = null;
+  }
+
+  // ---- 位置バーの印（しおり・ハイライト） ----
+  const seekMarks = $derived.by(() => {
+    void version;
+    if (!ann || total < 2) return [];
+    const frac = (off: number) => globalPageOf(off) / (total - 1);
+    return [
+      ...ann.bookmarks.map((b) => ({ key: b.id, kind: "bm", f: frac(b.at.offset) })),
+      ...ann.highlights.map((h) => ({ key: h.id, kind: h.note ? "memo" : "hl", f: frac(h.range[0].offset) })),
+    ];
+  });
 
   // ---- 全画面: 下端にカーソルを移動するか、キーボードでフォーカスすると操作部を表示 ----
   let uiVisible = $state(false);
@@ -425,7 +741,7 @@
   function onKey(e: KeyboardEvent) {
     if (!active) return;
     const t = e.target;
-    if (t instanceof Element && t.closest("input, select, textarea, .panel")) return;
+    if (t instanceof Element && t.closest("input, select, textarea, .panel, .annot-pop, dialog, .memo-mark")) return;
     const fwdKey = geo.vertical ? "ArrowLeft" : "ArrowRight";
     const backKey = geo.vertical ? "ArrowRight" : "ArrowLeft";
     if (e.key === fwdKey || e.key === "PageDown" || (e.key === " " && !e.shiftKey)) go(1);
@@ -438,6 +754,21 @@
 
   function onViewportClick(e: MouseEvent) {
     if (window.getSelection()?.toString()) return;
+    // ハイライトの上なら、そのハイライトの操作を出す
+    for (const v of visibleHl) {
+      for (const r of v.ranges) {
+        for (const rect of r.getClientRects()) {
+          if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+            openHighlightPop(v.id, rect, false);
+            return;
+          }
+        }
+      }
+    }
+    if (pop) {
+      pop = null;
+      return;
+    }
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const x = (e.clientX - rect.left) / rect.width;
     const leftZone = x < 0.35;
@@ -478,12 +809,18 @@
   );
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window
+  onkeydown={onKey}
+  onkeyup={(e) => {
+    // キーボード（キャレットブラウズ: F7）で文字を選んだとき
+    if (active && e.shiftKey && e.key.startsWith("Arrow")) onSelectionEnd(true);
+  }}
+/>
 
 {#snippet pageView(s: { chunk: number; page: number | null; side: string })}
   <div class="page {s.side}" class:book={geo.bookStyle}>
     {#if s.page !== null}
-      <PageSlot html={pageHtml(s.chunk, s.page)} />
+      <PageSlot html={pageHtml(s.chunk, s.page)} base={pageBase(s.chunk, s.page)} />
     {/if}
   </div>
 {/snippet}
@@ -511,10 +848,12 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (キーボード操作は window で受ける) -->
   <div
     class="viewport"
+    bind:this={viewportEl}
     bind:clientWidth={viewW}
     bind:clientHeight={viewH}
     onclick={onViewportClick}
     onwheel={onWheel}
+    onpointerup={() => setTimeout(() => onSelectionEnd())}
   >
     {#if layingOut && loaded}
       <p class="laying" role="status">組版しています…</p>
@@ -542,7 +881,23 @@
       {:else}
         <div class="layer">{@render spreadView(pos)}</div>
       {/if}
+      {#if viewBookmarks.length && !turn}
+        <span class="ribbon" class:left-side={!geo.vertical} aria-hidden="true"></span>
+      {/if}
     </div>
+    {#each memoMarks as m (m.id)}
+      <button
+        class="memo-mark"
+        style:left="{m.x}px"
+        style:top="{m.y}px"
+        aria-label="メモ: {m.note}"
+        title={m.note}
+        onclick={(e) => {
+          e.stopPropagation();
+          openHighlightPop(m.id, e.currentTarget.getBoundingClientRect(), e.detail === 0);
+        }}>✎</button
+      >
+    {/each}
   </div>
 
   <div
@@ -557,17 +912,25 @@
     onfocusout={() => fullscreen && scheduleHide()}
   >
     <button class="btn-icon nav" onclick={() => go(geo.vertical ? 1 : -1)} aria-label={geo.vertical ? "次のページ" : "前のページ"}>◀</button>
-    <input
-      class="seek"
-      type="range"
-      min="1"
-      max={total}
-      value={globalPage + 1}
-      dir={geo.vertical ? "rtl" : "ltr"}
-      aria-label="全体の位置"
-      aria-valuetext="{globalPage + 1} / {total} ページ"
-      oninput={(e) => goToGlobal(Number(e.currentTarget.value) - 1)}
-    />
+    <div class="seek-wrap">
+      <input
+        class="seek"
+        type="range"
+        min="1"
+        max={total}
+        value={globalPage + 1}
+        dir={geo.vertical ? "rtl" : "ltr"}
+        aria-label="全体の位置"
+        aria-valuetext="{globalPage + 1} / {total} ページ"
+        oninput={(e) => goToGlobal(Number(e.currentTarget.value) - 1)}
+      />
+      <!-- しおり・ハイライトの位置の印（位置は一覧パネルで読める） -->
+      <div class="seek-marks" aria-hidden="true">
+        {#each seekMarks as m (m.key)}
+          <span class="mark {m.kind}" style={geo.vertical ? `right:${m.f * 100}%` : `left:${m.f * 100}%`}></span>
+        {/each}
+      </div>
+    </div>
     <button class="btn-icon nav" onclick={() => go(geo.vertical ? -1 : 1)} aria-label={geo.vertical ? "前のページ" : "次のページ"}>▶</button>
     <form class="pageno" onsubmit={submitPage}>
       <label>
@@ -577,10 +940,18 @@
       <span aria-live="polite">/ {allMeasured ? "" : "約"}{total}（{Math.round(((globalPage + 1) / total) * 100)}%）</span>
     </form>
     <div class="tools">
-      <button class="btn" aria-expanded={panelOpen && panelTab === "toc"} aria-controls="reader-panel-{bookId}" onclick={() => openPanel("toc")}>
-        目次
+      <button class="btn" onclick={toggleBookmark} disabled={!ann || layingOut}>
+        {viewBookmarks.length ? "しおりを外す" : "しおりを挟む"}
       </button>
-      <button class="btn" aria-expanded={panelOpen && panelTab === "settings"} aria-controls="reader-panel-{bookId}" onclick={() => openPanel("settings")}>
+      <button
+        class="btn"
+        aria-expanded={panelOpen && panelTab !== "settings"}
+        aria-controls="reader-panel-{bookId}"
+        onclick={() => togglePanel("nav")}
+      >
+        目次・しおり・メモ
+      </button>
+      <button class="btn" aria-expanded={panelOpen && panelTab === "settings"} aria-controls="reader-panel-{bookId}" onclick={() => togglePanel("settings")}>
         表示設定
       </button>
       <button class="btn" aria-pressed={fullscreen} onclick={onFullscreen} title="全画面表示（F11）">
@@ -590,23 +961,70 @@
   </div>
 
   {#if panelOpen}
-    <aside class="panel" id="reader-panel-{bookId}" aria-label={panelTab === "toc" ? "目次" : "表示設定"}>
+    <aside class="panel" id="reader-panel-{bookId}" aria-label={panelTab === "settings" ? "表示設定" : "目次・しおり・メモ"}>
       <div class="panel-head">
-        <h2>{panelTab === "toc" ? "目次" : "この本の表示設定"}</h2>
+        {#if panelTab === "settings"}
+          <h2>この本の表示設定</h2>
+        {:else}
+          <h2 class="visually-hidden">目次・しおり・メモ</h2>
+          <div class="ptabs" role="tablist" aria-label="一覧の種類">
+            {#each [["toc", "目次"], ["bookmarks", `しおり（${ann?.bookmarks.length ?? 0}）`], ["highlights", `線・メモ（${ann?.highlights.length ?? 0}）`]] as [k, label] (k)}
+              <button
+                role="tab"
+                id="ptab-{bookId}-{k}"
+                aria-selected={panelTab === k}
+                tabindex={panelTab === k ? 0 : -1}
+                onclick={() => showPanel(k as PanelTab)}
+                onkeydown={(e) => {
+                  const keys = ["toc", "bookmarks", "highlights"] as const;
+                  const i = keys.indexOf(panelTab as (typeof keys)[number]);
+                  const j = e.key === "ArrowRight" ? (i + 1) % 3 : e.key === "ArrowLeft" ? (i + 2) % 3 : -1;
+                  if (j < 0) return;
+                  e.preventDefault();
+                  showPanel(keys[j]);
+                  setTimeout(() => document.getElementById(`ptab-${bookId}-${keys[j]}`)?.focus());
+                }}>{label}</button
+              >
+            {/each}
+          </div>
+        {/if}
         <button class="btn-icon close" aria-label="閉じる" onclick={() => (panelOpen = false)}>×</button>
       </div>
-      {#if panelTab === "toc"}
-        {#if toc.length === 0}
-          <p class="muted">この本には見出しがありません。</p>
-        {:else}
-          <ol class="toc">
-            {#each toc as t, i (i)}
-              <li class="lv{t.level}">
-                <button aria-current={i === currentTocIndex ? "location" : undefined} onclick={() => seek(t.offset)}>{t.text}</button>
-              </li>
-            {/each}
-          </ol>
-        {/if}
+      {#if panelTab === "bookmarks"}
+        <div role="tabpanel" aria-labelledby="ptab-{bookId}-bookmarks">
+          <BookmarkList
+            bookmarks={ann?.bookmarks ?? []}
+            {percentOf}
+            bind:editId={editBookmark}
+            onJump={(o) => seek(o)}
+            onRename={renameBookmark}
+            onDelete={deleteBookmark}
+          />
+        </div>
+      {:else if panelTab === "highlights"}
+        <div role="tabpanel" aria-labelledby="ptab-{bookId}-highlights">
+          <HighlightList
+            highlights={ann?.highlights ?? []}
+            {percentOf}
+            onJump={(o) => seek(o)}
+            onMemo={(id) => editMemo(id, document.activeElement as HTMLElement)}
+            onDelete={deleteHighlight}
+          />
+        </div>
+      {:else if panelTab === "toc"}
+        <div role="tabpanel" aria-labelledby="ptab-{bookId}-toc">
+          {#if toc.length === 0}
+            <p class="muted">この本には見出しがありません。</p>
+          {:else}
+            <ol class="toc">
+              {#each toc as t, i (i)}
+                <li class="lv{t.level}">
+                  <button aria-current={i === currentTocIndex ? "location" : undefined} onclick={() => seek(t.offset)}>{t.text}</button>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+        </div>
       {:else}
         <SettingsForm bind:settings idPrefix="r-{bookId}" current="{geo.charsPerLine}字×{geo.linesPerPage}行" />
         <div class="scope">
@@ -617,7 +1035,42 @@
       {/if}
     </aside>
   {/if}
+
+  {#if pop}
+    {@const h = pop.id ? ann?.highlights.find((x) => x.id === pop!.id) : undefined}
+    <AnnotPop
+      x={pop.x}
+      y={pop.y}
+      below={pop.below}
+      mode={pop.mode}
+      color={h?.color}
+      note={h?.note}
+      focus={pop.focus}
+      onColor={popColor}
+      onMemo={popMemo}
+      onCopy={popCopy}
+      onDelete={pop.mode === "edit" ? popDelete : undefined}
+      onclose={closePop}
+    />
+  {/if}
+  <p class="visually-hidden" aria-live="polite">{announce}</p>
 </div>
+
+{#if memo}
+  <Modal title={memo.id && memo.text ? "メモを編集" : "メモを付ける"} returnTo={memoReturn} onclose={() => (memo = null)} onsubmit={saveMemo}>
+    <blockquote class="memo-quote">{memo.excerpt}</blockquote>
+    <label class="memo-field">
+      メモ
+      <!-- svelte-ignore a11y_autofocus -->
+      <textarea bind:value={memo.text} rows="5" maxlength="2000" autofocus></textarea>
+    </label>
+    {#if !memo.id}<p class="memo-hint">保存すると、選んだ箇所に黄色の線を引いてメモを付けます。</p>{/if}
+    {#snippet footer()}
+      <button type="button" class="btn" onclick={() => (memo = null)}>キャンセル</button>
+      <button type="submit" class="btn btn-primary">保存</button>
+    {/snippet}
+  </Modal>
+{/if}
 
 <style>
   .reader {
@@ -717,10 +1170,125 @@
     height: var(--hit);
     color: var(--color-primary);
   }
-  .seek {
+  .seek-wrap {
+    position: relative;
     flex: 1;
     min-width: 120px;
+    display: flex;
+  }
+  .seek {
+    flex: 1;
+    min-width: 0;
     accent-color: var(--color-primary);
+  }
+  /* 位置バーの印: つまみの可動域（両端 8px 内側）に合わせる */
+  .seek-marks {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+  }
+  .seek-marks .mark {
+    position: absolute;
+    top: 2px;
+    width: 3px;
+    height: 7px;
+    margin-left: -1px;
+    border-radius: 1px;
+  }
+  .seek-marks .mark.bm {
+    background: #c0262d;
+    height: 9px;
+    top: 0;
+  }
+  .seek-marks .mark.hl {
+    background: #a67c00;
+    top: auto;
+    bottom: 2px;
+  }
+  .seek-marks .mark.memo {
+    background: #0b5fa5;
+    top: auto;
+    bottom: 2px;
+  }
+  .ribbon {
+    position: absolute;
+    top: -4px;
+    right: 18%;
+    width: 18px;
+    height: 64px;
+    background: #b3262d;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%);
+    box-shadow: 0 2px 4px rgb(0 0 0 / 0.3);
+    pointer-events: none;
+    z-index: 3;
+  }
+  .ribbon.left-side {
+    right: auto;
+    left: 18%;
+  }
+  .memo-mark {
+    position: absolute;
+    z-index: 3;
+    width: 24px;
+    height: 24px;
+    margin: -12px 0 0 -4px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 1px solid #0a3d6b;
+    border-radius: 50%;
+    background: #e6f3fb;
+    color: #0a3d6b;
+    font-size: 13px;
+    line-height: 1;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+  }
+  .ptabs {
+    display: flex;
+    gap: 2px;
+    flex-wrap: wrap;
+  }
+  .ptabs button {
+    min-height: 40px;
+    padding: 0 10px;
+    border: none;
+    border-bottom: 3px solid transparent;
+    background: none;
+    font-size: var(--font-size-sm);
+  }
+  .ptabs button[aria-selected="true"] {
+    border-bottom-color: var(--color-primary);
+    font-weight: bold;
+    color: var(--color-primary);
+  }
+  .memo-quote {
+    margin: 0;
+    padding: 8px 12px;
+    border-inline-start: 4px solid var(--wood-300);
+    background: var(--wood-100);
+    word-break: break-all;
+  }
+  .memo-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-weight: bold;
+  }
+  .memo-field textarea {
+    font: inherit;
+    font-weight: normal;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    resize: vertical;
+  }
+  .memo-hint {
+    margin: 0;
+    font-size: var(--font-size-sm);
+    color: var(--ink-muted);
   }
   .pageno {
     display: flex;

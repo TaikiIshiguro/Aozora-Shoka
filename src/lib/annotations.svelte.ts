@@ -23,6 +23,8 @@ export interface Highlight {
   range: [Anchor, Anchor];
   color: HighlightColor;
   note?: string;
+  /** 抜粋（一覧表示用。ルビを除く） */
+  text?: string;
   createdAt: number;
 }
 
@@ -53,6 +55,8 @@ export function loadAnnotations(bookId: string): Promise<Annotations> {
 export function saveAnnotations(bookId: string, a: Annotations): void {
   writeJsonDebounced(`annotations/${bookId}`, $state.snapshot(a));
 }
+
+export const newAnnotationId = (p: string) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /** 本の削除時にキャッシュを捨てる */
 export function forgetAnnotations(bookId: string): void {

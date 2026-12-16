@@ -213,3 +213,25 @@
   width: 0;
   height: 0;
 }
+
+/* ---- ハイライト（CSS Custom Highlight API）。色覚の個人差に配慮し、色ごとに下線の形も変える ---- */
+::highlight(hl-yellow) {
+  background-color: rgb(255 214 0 / 0.42);
+  text-decoration: underline solid rgb(166 124 0) 2px;
+}
+::highlight(hl-sky) {
+  background-color: rgb(64 160 240 / 0.3);
+  text-decoration: underline double rgb(11 95 165) 2px;
+}
+::highlight(hl-pink) {
+  background-color: rgb(245 100 150 / 0.3);
+  text-decoration: underline wavy rgb(176 38 88) 1.5px;
+}
+::highlight(hl-green) {
+  background-color: rgb(80 190 90 / 0.3);
+  text-decoration: underline dotted rgb(30 110 40) 2.5px;
+}
+::highlight(hl-orange) {
+  background-color: rgb(255 140 0 / 0.33);
+  text-decoration: underline dashed rgb(170 80 0) 2px;
+}

@@ -13,7 +13,7 @@
  */
 import type { Geometry } from "./layout";
 
-interface Seg {
+export interface Seg {
   node: Node;
   start: number;
   len: number;
@@ -30,7 +30,7 @@ export interface Chunk {
 /** 新しいページから始める見出し（中見出し・小見出しは続けて組む） */
 const BREAK_BEFORE = new Set(["H1", "H2"]);
 
-function buildSegs(root: Node, base = 0): { segs: Seg[]; total: number } {
+export function buildSegs(root: Node, base = 0): { segs: Seg[]; total: number } {
   const segs: Seg[] = [];
   let pos = base;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
@@ -52,7 +52,7 @@ function buildSegs(root: Node, base = 0): { segs: Seg[]; total: number } {
   return { segs, total: pos - base };
 }
 
-function findSeg(segs: Seg[], pos: number): Seg | null {
+export function findSeg(segs: Seg[], pos: number): Seg | null {
   let lo = 0;
   let hi = segs.length - 1;
   while (lo <= hi) {
@@ -78,6 +78,53 @@ function boundary(chunk: Chunk, pos: number): [Node, number] {
   const atomic = seg.node.parentElement?.closest("ruby, .tcy");
   if (atomic) return [atomic.parentNode!, indexIn(atomic)];
   return [seg.node, pos - seg.start];
+}
+
+/**
+ * sliceHtml(chunk, s, …) が実際に切り出す先頭の位置。
+ * ルビ・縦中横の途中で切らないため、s がそれらの中なら手前（要素の先頭）へずれる。
+ */
+export function sliceStart(chunk: Chunk, s: number): number {
+  if (s <= 0 || s >= chunk.units) return Math.max(0, Math.min(s, chunk.units));
+  const segs = chunk.segs;
+  let lo = 0;
+  let hi = segs.length - 1;
+  let i = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (s < segs[mid].start) hi = mid - 1;
+    else if (s >= segs[mid].start + segs[mid].len) lo = mid + 1;
+    else {
+      i = mid;
+      break;
+    }
+  }
+  if (i < 0 || segs[i].img) return s;
+  const atomic = segs[i].node.parentElement?.closest("ruby, .tcy");
+  if (!atomic) return s;
+  while (i > 0 && atomic.contains(segs[i - 1].node)) i--;
+  return segs[i].start;
+}
+
+/** チャンクの [from, to) の本文（ルビを除く）。空白はまとめ、max 字で切る */
+export function chunkText(chunk: Chunk, from: number, to: number, max = Infinity): string {
+  let out = "";
+  const first = findSeg(chunk.segs, from);
+  let i = first ? chunk.segs.indexOf(first) : 0;
+  for (; i < chunk.segs.length && out.length < max * 2; i++) {
+    const seg = chunk.segs[i];
+    if (seg.start >= to) break;
+    if (seg.img) {
+      const n = seg.node as Element;
+      out += n.nodeName === "BR" ? " " : (n.getAttribute("alt") ?? "");
+      continue;
+    }
+    const a = Math.max(0, from - seg.start);
+    const b = Math.min(seg.len, to - seg.start);
+    out += (seg.node as Text).data.slice(a, b);
+  }
+  const t = out.replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max) + "…" : t;
 }
 
 /** 1〜2桁の半角数字（前後に英数字が続かないもの）と、全角英数字の並び */
