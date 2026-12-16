@@ -166,3 +166,96 @@ export function listFonts(): Promise<FontInfo[]> {
       ]);
   return fontsPromise;
 }
+
+/* ---- エクスポート / インポート（仕様書 4.7） ---- */
+
+export interface ExportResult {
+  path: string;
+  books: number;
+  annotations: number;
+}
+
+export interface BackupContents {
+  backup: Backup;
+  /** zip に本文が入っている本の ID */
+  booksIncluded: string[];
+}
+
+export interface Backup {
+  format: "aozora-shoka-backup";
+  version: number;
+  app?: string;
+  exportedAt: number;
+  library: unknown;
+  settings: unknown;
+  annotations: Record<string, unknown>;
+}
+
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+};
+
+/** 保存先を選んで書き出す（キャンセル時は null） */
+export async function exportBackup(includeBooks: boolean): Promise<ExportResult | null> {
+  const name = `aozora-shoka-backup-${today()}.${includeBooks ? "zip" : "json"}`;
+  if (!inTauri) return exportInBrowser(name);
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({
+    title: "書き出し先を選択",
+    defaultPath: name,
+    filters: [includeBooks ? { name: "zip ファイル", extensions: ["zip"] } : { name: "JSON ファイル", extensions: ["json"] }],
+  });
+  if (!path) return null;
+  return invoke("export_backup", { path, includeBooks });
+}
+
+/** 開発用（ブラウザ）: localStorage の内容を JSON としてダウンロードする */
+function exportInBrowser(name: string): ExportResult {
+  const get = (k: string) => JSON.parse(localStorage.getItem(`aozora:${k}`) ?? "null");
+  const annotations: Record<string, unknown> = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i)!;
+    if (k.startsWith("aozora:annotations/")) annotations[k.slice("aozora:annotations/".length)] = JSON.parse(localStorage.getItem(k)!);
+  }
+  const data: Backup = { format: "aozora-shoka-backup", version: 1, app: "dev", exportedAt: Date.now(), library: get("library"), settings: get("settings"), annotations };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  a.download = name.replace(/\.zip$/, ".json");
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return { path: a.download, books: 0, annotations: Object.keys(annotations).length };
+}
+
+/** 読み込むファイルを選んで中身を確かめる（まだ何も変えない）。キャンセル時は null */
+export async function pickBackup(): Promise<{ path: string; contents: BackupContents } | null> {
+  if (!inTauri) return pickBackupInBrowser();
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const path = await open({ title: "読み込むファイルを選択", filters: [{ name: "青空書架のエクスポート", extensions: ["json", "zip"] }] });
+  if (!path || Array.isArray(path)) return null;
+  return { path, contents: await invoke<BackupContents>("read_backup", { path }) };
+}
+
+function pickBackupInBrowser(): Promise<{ path: string; contents: BackupContents } | null> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json";
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return resolve(null);
+      try {
+        const backup = JSON.parse(await f.text()) as Backup;
+        if (backup?.format !== "aozora-shoka-backup") throw new Error("青空書架のエクスポートファイルではありません");
+        resolve({ path: f.name, contents: { backup, booksIncluded: [] } });
+      } catch (e) {
+        reject(e instanceof SyntaxError ? new Error("ファイルの形式が正しくありません") : e);
+      }
+    };
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
+
+/** zip 内の本文を展開する（手元にある本は上書きしない） */
+export const installBackupBooks = (path: string): Promise<string[]> => (inTauri ? invoke("install_backup_books", { path }) : Promise.resolve([]));

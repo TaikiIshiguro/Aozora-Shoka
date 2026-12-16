@@ -189,7 +189,13 @@
       {:else if tab.kind === "search"}
         <SearchView onOpen={openBook} />
       {:else if tab.kind === "settings"}
-        <SettingsView {info} />
+        <SettingsView
+          {info}
+          openBooks={tabs.filter((t) => t.kind === "reader").length}
+          onBeforeImport={() => {
+            for (const t of tabs.filter((t) => t.kind === "reader")) closeTab(t.id);
+          }}
+        />
       {:else}
         <Reader
           bookId={tab.bookId!}

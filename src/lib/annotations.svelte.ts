@@ -14,6 +14,8 @@ export interface Bookmark {
   name: string;
   at: Anchor;
   createdAt: number;
+  /** 名前を変えた日時（インポートの統合で新しい方を採るため） */
+  updatedAt?: number;
 }
 
 export type HighlightColor = "yellow" | "sky" | "pink" | "green" | "orange";
@@ -26,10 +28,14 @@ export interface Highlight {
   /** 抜粋（一覧表示用。ルビを除く） */
   text?: string;
   createdAt: number;
+  /** 色・メモを変えた日時 */
+  updatedAt?: number;
 }
 
 export interface Annotations {
   lastPosition?: Anchor;
+  /** 最後に読んだ（位置を保存した）日時 */
+  lastReadAt?: number;
   /** この本だけの表示設定（既定値との差分） */
   settings?: Partial<ReaderSettings>;
   bookmarks: Bookmark[];
@@ -57,6 +63,11 @@ export function saveAnnotations(bookId: string, a: Annotations): void {
 }
 
 export const newAnnotationId = (p: string) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+/** インポート時にすべてのキャッシュを捨てる（開いている本のタブは先に閉じておくこと） */
+export function forgetAllAnnotations(): void {
+  cache.clear();
+}
 
 /** 本の削除時にキャッシュを捨てる */
 export function forgetAnnotations(bookId: string): void {

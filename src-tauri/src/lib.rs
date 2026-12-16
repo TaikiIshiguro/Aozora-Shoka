@@ -1,4 +1,5 @@
 mod aozora;
+mod backup;
 mod books;
 mod catalog;
 mod fonts;
@@ -285,6 +286,28 @@ fn delete_book(storage: State<Storage>, id: String) -> Result<(), String> {
     Library { root: storage.root().to_path_buf() }.delete(&id)
 }
 
+#[tauri::command]
+async fn export_backup(app: AppHandle, storage: State<'_, Storage>, path: String, include_books: bool) -> Result<backup::ExportResult, String> {
+    let root = storage.root().to_path_buf();
+    let version = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || backup::export(&root, Path::new(&path), include_books, &version))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn read_backup(path: String) -> Result<backup::BackupContents, String> {
+    tauri::async_runtime::spawn_blocking(move || backup::read(Path::new(&path))).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_backup_books(storage: State<'_, Storage>, path: String) -> Result<Vec<String>, String> {
+    let root = storage.root().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || backup::install_books(&root, Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// 開発用（examples/fetch.rs）: Tauri を介さずに取得処理を試す
 pub mod dev {
     pub use crate::books::Library;
@@ -331,7 +354,10 @@ pub fn run() {
             read_book,
             list_books,
             list_fonts,
-            delete_book
+            delete_book,
+            export_backup,
+            read_backup,
+            install_backup_books
         ])
         .run(tauri::generate_context!())
         .expect("青空書架の起動に失敗しました");

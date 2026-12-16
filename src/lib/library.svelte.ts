@@ -6,7 +6,7 @@ import type { BookMeta } from "./api";
 import { deleteBook, listBooks } from "./api";
 import { forgetAnnotations } from "./annotations.svelte";
 import { contrastRatio } from "./reader/contrast";
-import { cancelWrite, readJson, writeJsonDebounced } from "./storage";
+import { cancelWrite, readJson, writeJson, writeJsonDebounced } from "./storage";
 
 export interface BookEntry {
   bookId: string;
@@ -18,6 +18,8 @@ export interface BookEntry {
   cardUrl?: string;
   /** 題名・著者の読み（書架内検索用） */
   yomi?: string;
+  /** 青空文庫の作品ID（手元に本文が無いときの再ダウンロード用） */
+  workId?: string;
   addedAt: number;
 }
 
@@ -57,7 +59,12 @@ function emptyLibrary(): Library {
   return { version: 1, shelves: [{ id: "default", name: "本棚", items: [] }], books: {}, current: "default" };
 }
 
-export const library = $state<{ data: Library; loaded: boolean }>({ data: emptyLibrary(), loaded: false });
+export const library = $state<{ data: Library; loaded: boolean; missing: Record<string, true> }>({
+  data: emptyLibrary(),
+  loaded: false,
+  /** 書架にあるが本文が手元に無い本（別の端末から読み込んだ書架など）。保存しない */
+  missing: {},
+});
 
 function save() {
   writeJsonDebounced("library", $state.snapshot(library.data));
@@ -83,10 +90,15 @@ export async function loadLibrary(): Promise<void> {
         changed = true;
       }
     }
+    // 本文が手元に無い本は消さずに「未取得」として残す（クリックでダウンロード）
     const ids = new Set(metas.map((m) => m.id));
-    for (const id of Object.keys(d.books)) {
-      if (!ids.has(id)) {
-        dropBook(id);
+    const missing: Record<string, true> = {};
+    for (const id of Object.keys(d.books)) if (!ids.has(id)) missing[id] = true;
+    library.missing = missing;
+    // どの本棚にも並んでいない未取得の本は最初の本棚へ
+    for (const id of Object.keys(missing)) {
+      if (!shelfOf(id)) {
+        d.shelves[0].items.push({ kind: "book", bookId: id, faceOut: false });
         changed = true;
       }
     }
@@ -119,9 +131,11 @@ function addBookEntry(meta: BookMeta, persist = true) {
     author: meta.author,
     charCount: meta.charCount,
     cardUrl: meta.cardUrl || prev?.cardUrl,
+    workId: meta.workId ?? prev?.workId,
     yomi: meta.yomi || prev?.yomi,
     addedAt: prev?.addedAt ?? (meta.importedAt || Date.now()),
   };
+  delete library.missing[meta.id];
   if (!shelfOf(meta.id)) currentShelf().items.push({ kind: "book", bookId: meta.id, faceOut: false });
   if (persist) save();
 }
@@ -132,7 +146,32 @@ export function addBooks(metas: BookMeta[]): void {
 }
 
 export function hasBook(id: string): boolean {
-  return !!library.data.books[id];
+  return !!library.data.books[id] && !library.missing[id];
+}
+
+/** 未取得の本をダウンロードするときの作品ID（分からなければ null） */
+export function workIdOf(bookId: string): string | null {
+  const b = library.data.books[bookId];
+  if (b?.workId) return b.workId;
+  return /^\d{6}$/.test(bookId) ? bookId : null;
+}
+
+/** 未取得の本をダウンロードした結果、本のIDが変わった場合に付け替える（並び位置・色は引き継ぐ） */
+export function rebindBook(oldId: string, meta: BookMeta): void {
+  const d = library.data;
+  const old = d.books[oldId];
+  if (!old || oldId === meta.id) return addBooks([meta]);
+  for (const s of d.shelves) for (const i of s.items) if (i.kind === "book" && i.bookId === oldId) i.bookId = meta.id;
+  delete d.books[oldId];
+  delete library.missing[oldId];
+  d.books[meta.id] = { ...old, bookId: meta.id };
+  addBooks([meta]);
+}
+
+/** 読み込んだ書架データで置き換えて保存する（インポート用） */
+export async function replaceLibrary(data: Library): Promise<void> {
+  library.data = data;
+  await writeJson("library", $state.snapshot(library.data));
 }
 
 /* ---- 本棚 ---- */
@@ -247,6 +286,7 @@ export async function removeBook(bookId: string): Promise<void> {
   forgetAnnotations(bookId);
   await deleteBook(bookId);
   dropBook(bookId);
+  delete library.missing[bookId];
   save();
 }
 

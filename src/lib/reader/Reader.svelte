@@ -231,6 +231,7 @@
     const offset = currentOffset();
     if (ann.lastPosition?.offset === offset) return;
     ann.lastPosition = { offset };
+    ann.lastReadAt = Date.now();
     saveAnnotations(bookId, ann);
   });
 
@@ -378,6 +379,7 @@
     const b = ann?.bookmarks.find((x) => x.id === id);
     if (!b || !ann) return;
     b.name = name;
+    b.updatedAt = Date.now();
     saveAnnotations(bookId, ann);
   }
   function deleteBookmark(id: string) {
@@ -519,7 +521,10 @@
       say(`${colorLabel(c)}の線を引きました`);
     } else {
       const h = ann.highlights.find((x) => x.id === pop!.id);
-      if (h) h.color = c;
+      if (h) {
+        h.color = c;
+        h.updatedAt = Date.now();
+      }
       saveAnnotations(bookId, ann);
       say(`${colorLabel(c)}に変えました`);
     }
@@ -574,6 +579,7 @@
       if (h) {
         if (note) h.note = note;
         else delete h.note;
+        h.updatedAt = Date.now();
       }
       saveAnnotations(bookId, ann);
     } else if (note) {

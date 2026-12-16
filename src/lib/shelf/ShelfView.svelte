@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
   import { tick } from "svelte";
-  import { importPaths, onImportProgress, pickFiles, type ImportProgress } from "../api";
+  import { downloadWork, importPaths, onImportProgress, pickFiles, type ImportProgress } from "../api";
   import {
     addBooks,
     addShelf,
@@ -16,12 +16,14 @@
     library,
     moveItem,
     moveShelf,
+    rebindBook,
     removeBook,
     removeTag,
     renameShelf,
     selectShelf,
     setFaceOut,
     updateTag,
+    workIdOf,
     type ShelfItem,
     type TagItem,
   } from "../library.svelte";
@@ -386,8 +388,37 @@
   function onItemClick(item: ShelfItem, i: number, el: HTMLElement) {
     if (suppressClick) return;
     focusIndex = i;
-    if (item.kind === "book") onOpen(item.bookId, false);
-    else openTagDialog(item, el);
+    if (item.kind === "book") {
+      if (library.missing[item.bookId]) void fetchMissing(item.bookId);
+      else onOpen(item.bookId, false);
+    } else openTagDialog(item, el);
+  }
+
+  /* ---- 本文が手元に無い本（別の端末から読み込んだ書架など） ---- */
+  let downloading = $state<Record<string, true>>({});
+  async function fetchMissing(bookId: string) {
+    const title = library.data.books[bookId]?.title ?? "";
+    const workId = workIdOf(bookId);
+    if (!workId) {
+      message = `「${title}」の本文はこの端末にありません。元のファイルから取り込み直してください。`;
+      return;
+    }
+    if (downloading[bookId]) return;
+    downloading[bookId] = true;
+    message = `「${title}」をダウンロードしています…`;
+    try {
+      const meta = await downloadWork(workId);
+      rebindBook(bookId, meta);
+      message = `「${title}」をダウンロードしました`;
+      say(message);
+    } catch (e) {
+      const err = String(e);
+      message = err.includes("作品リスト")
+        ? `「${title}」をダウンロードするには、先に「作品を探す」で作品リストを取得してください。`
+        : `「${title}」をダウンロードできませんでした: ${err}`;
+    } finally {
+      delete downloading[bookId];
+    }
   }
 
   /* ---- メニューとダイアログ ---- */
@@ -453,9 +484,14 @@
       return;
     }
     const b = library.data.books[item.bookId];
+    const missing = !!library.missing[item.bookId];
     showMenu(e, btn, `「${b?.title}」のメニュー`, [
-      { label: "読む", onselect: () => onOpen(item.bookId, false) },
-      { label: "新しいタブで読む", onselect: () => onOpen(item.bookId, true) },
+      ...(missing
+        ? [{ label: "本文をダウンロード", onselect: () => void fetchMissing(item.bookId) }]
+        : [
+            { label: "読む", onselect: () => onOpen(item.bookId, false) },
+            { label: "新しいタブで読む", onselect: () => onOpen(item.bookId, true) },
+          ]),
       "sep",
       {
         label: item.faceOut ? "背表紙に戻す" : "面陳にする（表紙を見せる）",
@@ -602,13 +638,20 @@
       <ul class="case" class:dragging={!!drag} bind:this={listEl} aria-label="本棚「{shelf.name}」" aria-describedby="shelf-help" oncontextmenu={onCaseContext}>
         {#each shelf.items as item, i (item.kind === "book" ? item.bookId : item.id)}
           {@const b = item.kind === "book" ? library.data.books[item.bookId] : null}
-          <li class:dim={!matches(item)} class:lifted={drag?.index === i}>
+          <li
+            class:dim={!matches(item)}
+            class:lifted={drag?.index === i}
+            class:missing={item.kind === "book" && library.missing[item.bookId]}
+            aria-busy={item.kind === "book" && downloading[item.bookId] ? "true" : undefined}
+          >
             {#if item.kind === "book" && b}
               {@const c = bookColors(b)}
               <button
                 class="item"
                 tabindex={i === focusIndex ? 0 : -1}
-                aria-label="{b.title}　{b.author}（{b.charCount.toLocaleString()}字）{item.faceOut ? '　面陳' : ''}"
+                aria-label="{b.title}　{b.author}（{b.charCount.toLocaleString()}字）{item.faceOut ? '　面陳' : ''}{library.missing[item.bookId]
+                  ? '　未取得（押すとダウンロード）'
+                  : ''}"
                 title="{b.title} / {b.author}"
                 onpointerdown={(e) => onPointerDown(e, i)}
                 onclick={(e) => onItemClick(item, i, e.currentTarget)}
@@ -996,6 +1039,35 @@
   }
   .case li.lifted {
     opacity: 0.25;
+  }
+  /* 本文が手元に無い本: 淡く表示し、色だけに頼らず「未取得」の札も付ける */
+  .case li.missing .item {
+    position: relative;
+    opacity: 0.55;
+    filter: saturate(0.4);
+  }
+  .case li.missing .item::after {
+    content: "未取得";
+    position: absolute;
+    left: 50%;
+    bottom: 6px;
+    transform: translateX(-50%);
+    padding: 1px 3px;
+    border-radius: 3px;
+    background: #fff;
+    color: var(--ink);
+    font-size: 10px;
+    line-height: 1.2;
+    writing-mode: vertical-rl;
+    white-space: nowrap;
+  }
+  .case li[aria-busy="true"] .item {
+    animation: pulse 1s ease-in-out infinite alternate;
+  }
+  @keyframes pulse {
+    to {
+      opacity: 0.25;
+    }
   }
   .item {
     padding: 0;
