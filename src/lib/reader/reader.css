@@ -1,0 +1,100 @@
+/* 読書画面の本文組版。値は Reader のルート要素の CSS 変数から受け取る。 */
+
+.page-slot {
+  position: relative;
+  overflow: hidden;
+  flex: none;
+  width: calc(var(--text-w) + var(--pad) * 2);
+  height: calc(var(--text-h) + var(--pad) * 2);
+  contain: strict;
+}
+
+.page-slot.measurer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.flow {
+  position: absolute;
+  left: var(--pad);
+  top: var(--pad);
+  width: var(--text-w);
+  height: var(--text-h);
+  column-count: 1;
+  column-gap: calc(var(--pad) * 2);
+  column-fill: auto;
+  font-family: var(--font);
+  font-size: var(--fs);
+  line-height: var(--lh);
+  color: var(--ink);
+  line-break: strict;
+  overflow-wrap: anywhere;
+  font-kerning: none;
+  will-change: transform;
+}
+
+.vertical .flow {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+.flow p {
+  margin: 0;
+}
+
+.flow h1,
+.flow h2,
+.flow h3 {
+  font-weight: bold;
+  line-height: 1.6;
+  margin-block: 0 1em;
+  break-after: avoid;
+}
+.flow h2 {
+  font-size: 1.3em;
+  margin-inline-start: 2em;
+}
+.flow h3 {
+  font-size: 1.1em;
+  margin-inline-start: 3em;
+}
+.flow .book-title {
+  font-size: 1.8em;
+  margin-inline-start: 4em;
+  margin-block-start: 2em;
+}
+.flow .book-author {
+  font-size: 0.6em;
+  font-weight: normal;
+}
+.flow .colophon {
+  text-align: end;
+}
+
+.flow rt {
+  font-size: 0.5em;
+}
+.no-ruby .flow rt {
+  display: none;
+}
+
+.flow em.sesame {
+  font-style: normal;
+  text-emphasis: filled sesame;
+}
+.horizontal .flow em.sesame {
+  text-emphasis-position: over right;
+}
+
+.vertical .flow .tcy {
+  text-combine-upright: all;
+}
+
+.flow .chunk-end {
+  display: inline-block;
+  width: 0;
+  height: 0;
+}

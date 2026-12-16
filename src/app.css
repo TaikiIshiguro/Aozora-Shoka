@@ -1,0 +1,127 @@
+/*
+ * デザイントークン
+ * デジタル庁デザインシステム（DADS）のアクセシビリティ基準に準拠しつつ、
+ * 水色（空）と茶色（木の本棚）を基調にした落ち着いた配色。
+ * 文字色は背景に対してコントラスト比 4.5:1 以上を確保している。
+ */
+:root {
+  /* 空 */
+  --sky-900: #0a3d6b;
+  --sky-700: #0b5fa5; /* 白背景 6.6:1 */
+  --sky-500: #3b8fd4;
+  --sky-100: #e6f3fb;
+  --sky-50: #f3f9fd;
+  /* 木 */
+  --wood-900: #3e2614;
+  --wood-700: #6b4423; /* 白背景 8.5:1 */
+  --wood-500: #a8743f; /* 装飾専用（文字を載せない） */
+  --wood-300: #d9b88f;
+  --wood-100: #f5ede3;
+  /* 無彩色 */
+  --ink: #1a1a1c;
+  --ink-muted: #4d4d52; /* 白背景 8.4:1 */
+  --line: #8a8a90; /* UI部品の境界 3:1 以上 */
+  --line-soft: #d6d6db;
+  --surface: #ffffff;
+  --error: #c0262d;
+
+  --color-primary: var(--sky-700);
+  --color-primary-hover: var(--sky-900);
+  --color-accent: var(--wood-700);
+  --color-bg: var(--wood-100);
+  --color-text: var(--ink);
+
+  --font-ui: "Noto Sans JP", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo UI", sans-serif;
+  --font-size-sm: 14px;
+  --font-size-md: 16px;
+  --font-size-lg: 20px;
+  --radius: 8px;
+  --hit: 44px; /* クリック領域の最小サイズ */
+  --shadow-1: 0 1px 3px rgb(0 0 0 / 0.2);
+  --shadow-2: 0 4px 16px rgb(0 0 0 / 0.18);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: var(--font-size-md);
+  line-height: 1.7;
+  color: var(--color-text);
+  background: var(--color-bg);
+  overflow: hidden;
+}
+
+/* フォーカスリング（DADS: 背景を問わず視認できる二重リング） */
+:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px #ffd43d;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.btn {
+  min-height: var(--hit);
+  min-width: var(--hit);
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--color-text);
+}
+.btn:hover {
+  background: var(--sky-50);
+}
+.btn-primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #fff;
+}
+.btn-primary:hover {
+  background: var(--color-primary-hover);
+}
+.btn-icon {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius);
+}
+.btn-icon:hover {
+  background: rgb(0 0 0 / 0.08);
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

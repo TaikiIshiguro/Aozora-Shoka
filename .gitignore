@@ -1,1 +1,8 @@
 CLAUDE.md
+node_modules/
+dist/
+*.local
+.DS_Store
+vite.config.ts.timestamp-*
+# 開発時に生成されるデータフォルダ
+AozoraShokaData/
