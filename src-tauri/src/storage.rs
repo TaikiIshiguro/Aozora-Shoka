@@ -49,6 +49,10 @@ impl Storage {
         }
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// WebView2 のユーザーデータフォルダ（書き込めない場合は None = OS 既定）
     pub fn webview_dir(&self) -> Option<PathBuf> {
         self.writable.then(|| self.root.join("webview"))

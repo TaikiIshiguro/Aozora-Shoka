@@ -1,15 +1,15 @@
 <!--
-  読書画面（フェーズ0: 組版エンジンの試作）
+  読書画面
   - 縦書き/横書き、全画面組版/書籍風（単ページ・見開き）
   - ページめくり（なし/スライド/めくり）
-  - 位置バー、ページ指定、前回位置からの再開
+  - 位置バー、ページ指定、前回位置からの再開（位置は本文の文字オフセットで保存）
 -->
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import "./reader.css";
   import PageSlot from "./PageSlot.svelte";
   import { computeGeometry } from "./layout";
-  import { Measurer, splitChunks } from "./paginate";
+  import { Paginator, splitChunks } from "./paginate";
   import { DEFAULT_SETTINGS, PAPERS, paperColors, type ReaderSettings } from "./settings";
   import { readJson, writeJsonDebounced } from "../storage";
 
@@ -26,24 +26,31 @@
     kind: "slide" | "curl";
     id: number;
   }
+  type SavedPosition = { offset?: number; chunk?: number; frac?: number };
 
   const chunks = untrack(() => splitChunks(html));
+  /** 各チャンク先頭の、本全体での文字オフセット */
+  const chunkBase: number[] = [];
+  chunks.forEach((_, i) => chunkBase.push(i === 0 ? 0 : chunkBase[i - 1] + chunks[i - 1].units));
 
   let settings = $state<ReaderSettings>({ ...DEFAULT_SETTINGS });
   let viewW = $state(0);
   let viewH = $state(0);
   let root: HTMLDivElement;
-  let measurer: Measurer | null = null;
+  let paginator: Paginator | null = null;
 
   let pages = $state<number[]>(chunks.map(() => 1));
-  let measured: boolean[] = chunks.map(() => false);
   let allMeasured = $state(false);
+  let layingOut = $state(true);
+  /** 計測が進んだら描画を更新するための版番号 */
+  let version = $state(0);
   let pos = $state<Pos>({ chunk: 0, page: 0 });
   let turn = $state<Turn | null>(null);
   let panelOpen = $state(false);
   let loaded = $state(false);
-  /** 再レイアウト時に位置を保つための、チャンク内の相対位置 */
-  let savedFrac: { chunk: number; frac: number } | null = null;
+  /** 次の再レイアウトで移動する位置（本全体の文字オフセット） */
+  let pendingOffset: number | null = null;
+  let gen = 0;
 
   const geo = $derived(computeGeometry(Math.max(viewW, 320), Math.max(viewH, 320), settings));
   const ppv = $derived(geo.pagesPerView);
@@ -65,87 +72,116 @@
   );
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // 組版に影響する値が変わったら全チャンクを再計測する
+  // 組版に影響する値が変わったらページ分割をやり直す
   const layoutKey = $derived(
-    [
-      geo.textW,
-      geo.textH,
-      geo.vertical,
-      settings.fontSize,
-      settings.lineHeight,
-      settings.fontFamily,
-      settings.ruby,
-    ].join("|"),
+    [geo.textW, geo.textH, geo.vertical, settings.fontSize, settings.lineHeight, settings.fontFamily, settings.ruby].join("|"),
   );
 
   onMount(() => {
-    measurer = new Measurer(root);
+    paginator = new Paginator(chunks, root);
     void (async () => {
       const [s, a] = await Promise.all([
         readJson<Partial<ReaderSettings>>("settings"),
-        readJson<{ lastPosition?: { chunk: number; frac: number } }>(`annotations/${bookId}`),
+        readJson<{ lastPosition?: SavedPosition }>(`annotations/${bookId}`),
       ]);
       if (s) settings = { ...DEFAULT_SETTINGS, ...s };
-      if (a?.lastPosition) savedFrac = a.lastPosition;
+      const lp = a?.lastPosition;
+      if (lp?.offset !== undefined) pendingOffset = lp.offset;
+      else if (lp?.chunk !== undefined && chunks[lp.chunk])
+        pendingOffset = chunkBase[lp.chunk] + Math.floor((lp.frac ?? 0) * chunks[lp.chunk].units);
       loaded = true;
     })();
-    return () => measurer?.destroy();
+    return () => {
+      gen++;
+      cancelIdleCallback(idleHandle);
+      paginator?.destroy();
+    };
   });
 
   let idleHandle = 0;
+  let laidOutKey = "";
   $effect(() => {
-    void layoutKey;
-    if (!loaded || !active || viewW === 0) return;
+    const key = layoutKey;
+    if (!loaded || !active || viewW === 0 || key === laidOutKey) return;
+    laidOutKey = key;
     untrack(relayout);
   });
 
-  function relayout() {
-    if (!measurer) return;
-    // 現在位置をチャンク内の割合として退避
-    const keep = savedFrac ?? { chunk: pos.chunk, frac: pages[pos.chunk] ? pos.page / pages[pos.chunk] : 0 };
-    savedFrac = null;
-    turn = null;
-    measured = chunks.map(() => false);
-    allMeasured = false;
-    cancelIdleCallback(idleHandle);
-
-    const c = Math.min(keep.chunk, chunks.length - 1);
-    const next = [...pages];
-    next[c] = measurer.pages(chunks[c], geo);
-    measured[c] = true;
-    // 未計測チャンクは、計測済みチャンクの1ページ当たり文字数から推定
-    const perPage = Math.max(1, chunks[c].chars / next[c]);
-    for (let i = 0; i < chunks.length; i++) {
-      if (!measured[i]) next[i] = Math.max(1, Math.ceil(chunks[i].chars / perPage));
-    }
-    pages = next;
-    pos = { chunk: c, page: alignPage(Math.min(next[c] - 1, Math.floor(keep.frac * next[c]))) };
-    scheduleMeasure();
+  /** 現在のページ先頭の、本全体での文字オフセット */
+  function currentOffset(): number {
+    if (!paginator || layingOut) return pendingOffset ?? 0;
+    return chunkBase[pos.chunk] + paginator.pageStart(pos.chunk, pos.page);
   }
 
-  function scheduleMeasure() {
-    idleHandle = requestIdleCallback((deadline) => {
-      if (!measurer) return;
-      const next = [...pages];
-      let changed = false;
-      for (let i = 0; i < chunks.length; i++) {
-        if (measured[i]) continue;
-        if (deadline.timeRemaining() < 4) break;
-        next[i] = measurer.pages(chunks[i], geo);
-        measured[i] = true;
-        changed = true;
+  function chunkOfOffset(off: number): number {
+    let c = 0;
+    while (c + 1 < chunks.length && chunkBase[c + 1] <= off) c++;
+    return c;
+  }
+
+  function refreshPages() {
+    if (!paginator) return;
+    pages = chunks.map((_, i) => paginator!.pageCount(i));
+    allMeasured = paginator.done.every(Boolean);
+    version++;
+  }
+
+  async function relayout() {
+    if (!paginator) return;
+    const target = pendingOffset ?? currentOffset();
+    pendingOffset = null;
+    finishTurn();
+    cancelIdleCallback(idleHandle);
+    paginator.reset(geo);
+    await seek(target);
+  }
+
+  /** 指定オフセットまでページ分割を進めて移動する（長い章では途中で画面更新を挟む） */
+  async function seek(target: number) {
+    if (!paginator) return;
+    const my = ++gen;
+    const c = chunkOfOffset(Math.max(0, target));
+    const local = Math.min(Math.max(0, target - chunkBase[c]), chunks[c].units - 1);
+    layingOut = true;
+    let t = performance.now();
+    while (!paginator.done[c] && paginator.pageStart(c, Infinity) <= local) {
+      paginator.step(c);
+      if (performance.now() - t > 40) {
+        await new Promise((r) => setTimeout(r));
+        if (my !== gen) return;
+        t = performance.now();
       }
-      if (changed) pages = next;
-      if (measured.every(Boolean)) allMeasured = true;
-      else scheduleMeasure();
+    }
+    pos = { chunk: c, page: alignPage(paginator.pageOf(c, local)) };
+    layingOut = false;
+    refreshPages();
+    scheduleMeasure(my);
+  }
+
+  /** 残りのページ分割を空き時間に進める（今の章に近い順） */
+  function scheduleMeasure(my: number) {
+    idleHandle = requestIdleCallback((deadline) => {
+      if (!paginator || my !== gen) return;
+      const order = chunks.map((_, i) => i).sort((a, b) => Math.abs(a - pos.chunk) - Math.abs(b - pos.chunk));
+      for (const i of order) {
+        while (!paginator.done[i] && deadline.timeRemaining() > 6) paginator.step(i);
+        if (deadline.timeRemaining() <= 6) break;
+      }
+      refreshPages();
+      if (!allMeasured) scheduleMeasure(my);
     });
   }
 
-  function ensureMeasured(c: number) {
-    if (measured[c] || !measurer) return;
-    const n = measurer.pages(chunks[c], geo);
-    measured[c] = true;
-    if (n !== pages[c]) pages = pages.map((p, i) => (i === c ? n : p));
+  /** そのページが存在するか（必要なら計測して確かめる） */
+  function hasPage(c: number, page: number): boolean {
+    if (!paginator || layingOut) return false;
+    paginator.ensurePage(c, page);
+    return page < paginator.starts[c].length;
+  }
+
+  function pageHtml(c: number, page: number): string {
+    void version;
+    return paginator && !layingOut ? paginator.pageHtml(c, page) : "";
   }
 
   /** 見開きではチャンク（章）の先頭ページを右（横書きは左）に揃える */
@@ -153,11 +189,12 @@
     return ppv === 2 ? p - (p % 2) : p;
   }
 
-  // 位置の保存（文字オフセット化はフェーズ2で実装）
+  // 位置の保存
   $effect(() => {
-    if (!loaded || !allMeasured) return;
-    const frac = pos.page / pages[pos.chunk];
-    writeJsonDebounced(`annotations/${bookId}`, { lastPosition: { chunk: pos.chunk, frac } });
+    void pos;
+    void version;
+    if (!loaded || layingOut) return;
+    writeJsonDebounced(`annotations/${bookId}`, { lastPosition: { offset: currentOffset() } });
   });
 
   $effect(() => {
@@ -166,18 +203,18 @@
 
   // ---- ページ移動 ----
   function stepFrom(p: Pos, dir: 1 | -1): Pos | null {
+    if (!paginator || layingOut) return null;
     if (dir === 1) {
-      if (p.page + ppv < pages[p.chunk]) return { chunk: p.chunk, page: p.page + ppv };
-      if (p.chunk + 1 < chunks.length) {
-        ensureMeasured(p.chunk + 1);
-        return { chunk: p.chunk + 1, page: 0 };
-      }
+      if (hasPage(p.chunk, p.page + ppv)) return { chunk: p.chunk, page: p.page + ppv };
+      if (p.chunk + 1 < chunks.length) return { chunk: p.chunk + 1, page: 0 };
       return null;
     }
     if (p.page > 0) return { chunk: p.chunk, page: Math.max(0, p.page - ppv) };
     if (p.chunk > 0) {
-      ensureMeasured(p.chunk - 1);
-      return { chunk: p.chunk - 1, page: alignPage(pages[p.chunk - 1] - 1) };
+      const c = p.chunk - 1;
+      while (!paginator.done[c]) paginator.step(c);
+      refreshPages();
+      return { chunk: c, page: alignPage(paginator.starts[c].length - 1) };
     }
     return null;
   }
@@ -208,12 +245,18 @@
   }
 
   function goToGlobal(g: number) {
+    if (!paginator || layingOut) return;
     finishTurn();
     g = Math.max(0, Math.min(total - 1, g));
     let c = 0;
     while (c + 1 < chunks.length && offsets[c + 1] <= g) c++;
-    ensureMeasured(c);
-    pos = { chunk: c, page: alignPage(Math.min(pages[c] - 1, g - offsets[c])) };
+    const page = g - offsets[c];
+    if (page < paginator.starts[c].length) {
+      pos = { chunk: c, page: alignPage(page) };
+      return;
+    }
+    // まだ分割していない所: 推定した文字位置へ
+    void seek(chunkBase[c] + Math.floor(page * paginator.perPage));
   }
 
   // ---- 表示するページの組（左から右の順） ----
@@ -225,7 +268,7 @@
   function sidesOf(p: Pos): Side[] {
     if (ppv === 1) return [{ chunk: p.chunk, page: p.page, side: "single" }];
     const a: Side = { chunk: p.chunk, page: p.page, side: "right" };
-    const b: Side = { chunk: p.chunk, page: p.page + 1 < pages[p.chunk] ? p.page + 1 : null, side: "left" };
+    const b: Side = { chunk: p.chunk, page: hasPage(p.chunk, p.page + 1) ? p.page + 1 : null, side: "left" };
     // 縦書きは右から読む（若い頁が右）、横書きは左から読む
     if (geo.vertical) return [b, a];
     a.side = "left";
@@ -343,7 +386,7 @@
 {#snippet pageView(s: { chunk: number; page: number | null; side: string })}
   <div class="page {s.side}" class:book={geo.bookStyle}>
     {#if s.page !== null}
-      <PageSlot html={chunks[s.chunk].html} page={s.page} {geo} />
+      <PageSlot html={pageHtml(s.chunk, s.page)} />
     {/if}
   </div>
 {/snippet}
@@ -371,6 +414,9 @@
     onclick={onViewportClick}
     onwheel={onWheel}
   >
+    {#if layingOut && loaded}
+      <p class="laying" role="status">組版しています…</p>
+    {/if}
     <div class="stage" style:width="{geo.pageW * ppv}px" style:height="{geo.pageH}px">
       {#if curl}
         <div class="layer">
@@ -487,6 +533,15 @@
     display: grid;
     place-items: center;
     user-select: text;
+  }
+  .laying {
+    position: absolute;
+    z-index: 3;
+    margin: 0;
+    padding: 8px 16px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow-1);
   }
   .stage {
     position: relative;

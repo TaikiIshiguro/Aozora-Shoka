@@ -33,7 +33,19 @@
   line-break: strict;
   overflow-wrap: anywhere;
   font-kerning: none;
-  will-change: transform;
+  /* 窓ごとに計測するため、段落の泣き別れ制御は行わない（結果が窓の切り方に依存しないように） */
+  orphans: 1;
+  widows: 1;
+}
+
+/* 表示用のページ窓は1ページ分だけを描画する（段組みしない） */
+.page-slot:not(.measurer) .flow {
+  column-count: auto;
+}
+
+/* 前のページから続く段落: 字下げ・ぶら下げを最初の行に適用しない */
+.flow .cont {
+  text-indent: 0 !important;
 }
 
 .vertical .flow {
@@ -66,9 +78,15 @@
   margin-inline-start: 4em;
   margin-block-start: 2em;
 }
+.flow .book-subtitle,
 .flow .book-author {
+  display: block;
   font-size: 0.6em;
   font-weight: normal;
+  margin-block-start: 1em;
+}
+.flow .book-author {
+  text-align: end;
 }
 .flow .colophon {
   text-align: end;
@@ -81,12 +99,101 @@
   display: none;
 }
 
-.flow em.sesame {
+/* 傍点 */
+.flow em {
   font-style: normal;
   text-emphasis: filled sesame;
 }
-.horizontal .flow em.sesame {
+.flow em.e-wsesame { text-emphasis: open sesame; }
+.flow em.e-circle { text-emphasis: filled circle; }
+.flow em.e-wcircle { text-emphasis: open circle; }
+.flow em.e-triangle { text-emphasis: filled triangle; }
+.flow em.e-wtriangle { text-emphasis: open triangle; }
+.flow em.e-bullseye { text-emphasis: filled double-circle; }
+.flow em.e-fisheye { text-emphasis: open double-circle; }
+.flow em.e-saltire { text-emphasis: "×"; }
+.horizontal .flow em {
   text-emphasis-position: over right;
+}
+
+/* 傍線（縦書きでは文字の右側） */
+.flow [class^="ul-"] {
+  text-decoration-line: underline;
+  text-underline-offset: 0.2em;
+}
+.vertical .flow [class^="ul-"] {
+  text-underline-position: right;
+}
+.flow .ul-double { text-decoration-style: double; }
+.flow .ul-dotted { text-decoration-style: dotted; }
+.flow .ul-dashed { text-decoration-style: dashed; }
+.flow .ul-wave { text-decoration-style: wavy; }
+
+/* 文字の大きさ */
+.flow .big1 { font-size: 1.2em; }
+.flow .big2 { font-size: 1.4em; }
+.flow .big3 { font-size: 1.6em; }
+.flow .big4 { font-size: 1.8em; }
+.flow .big5 { font-size: 2em; }
+.flow .big6 { font-size: 2.4em; }
+.flow .small1 { font-size: 0.9em; }
+.flow .small2 { font-size: 0.8em; }
+.flow .small3, .flow .small4, .flow .small5, .flow .small6 { font-size: 0.7em; }
+
+.flow h4 {
+  font-size: 1em;
+  font-weight: bold;
+  margin-block: 0 0.5em;
+}
+.flow .h-inline {
+  font-weight: bold;
+}
+.flow .ind {
+  /* 字下げブロック。段落の字下げは子の p が継承する */
+}
+.flow .kei,
+.flow span.kei {
+  border: 1px solid currentColor;
+  padding: 0.25em;
+}
+.flow .warichu {
+  font-size: 0.6em;
+}
+.flow sub.kaeriten,
+.flow sup.okurigana {
+  font-size: 0.55em;
+}
+.vertical .flow sub.kaeriten {
+  vertical-align: baseline;
+  position: relative;
+  inset-inline-start: 0.2em;
+}
+.flow .gaiji-x {
+  color: var(--ink);
+  opacity: 0.7;
+  cursor: help;
+}
+.flow img.gaiji {
+  width: 1em;
+  height: 1em;
+  vertical-align: text-bottom;
+}
+.dark .flow img.gaiji {
+  filter: invert(1);
+}
+.flow img.illust {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  break-inside: avoid;
+}
+.flow .caption {
+  font-size: 0.8em;
+}
+.flow .biblio {
+  font-size: 0.8em;
+  line-height: 1.6;
 }
 
 .vertical .flow .tcy {

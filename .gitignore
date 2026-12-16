@@ -6,3 +6,4 @@ dist/
 vite.config.ts.timestamp-*
 # 開発時に生成されるデータフォルダ
 AozoraShokaData/
+dev-books/

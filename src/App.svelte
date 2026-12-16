@@ -1,34 +1,70 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Reader from "./lib/reader/Reader.svelte";
-  import { sampleBookHtml } from "./lib/reader/sample";
+  import BookList from "./lib/shelf/BookList.svelte";
+  import SearchView from "./lib/search/SearchView.svelte";
+  import { onFileDrop, readBook } from "./lib/api";
+  import { library, loadLibrary } from "./lib/library.svelte";
   import { dataInfo, flushWrites, type DataInfo } from "./lib/storage";
 
   interface Tab {
     id: string;
-    kind: "shelf" | "reader";
+    kind: "shelf" | "search" | "reader";
     title: string;
     bookId?: string;
+    html?: string;
   }
 
   let tabs = $state<Tab[]>([{ id: "shelf", kind: "shelf", title: "書架" }]);
   let activeId = $state("shelf");
   let info = $state<DataInfo | null>(null);
+  let dropping = $state(false);
+  let notice = $state("");
+  let shelfView: BookList | undefined = $state();
   let seq = 0;
-  const sampleHtml = sampleBookHtml();
 
   onMount(() => {
     dataInfo().then((i) => (info = i));
+    loadLibrary();
     const flush = () => void flushWrites();
     window.addEventListener("beforeunload", flush);
-    return () => window.removeEventListener("beforeunload", flush);
+    let offDrop = () => {};
+    onFileDrop(
+      (paths) => {
+        activeId = "shelf";
+        shelfView?.importFrom(paths);
+      },
+      (on) => (dropping = on),
+    ).then((off) => (offDrop = off));
+    return () => {
+      window.removeEventListener("beforeunload", flush);
+      offDrop();
+    };
   });
 
-  function openSample() {
-    const id = `tab-${++seq}`;
-    const sameCount = tabs.filter((t) => t.bookId === "sample").length;
-    tabs.push({ id, kind: "reader", title: sameCount ? `空を映す本 (${sameCount + 1})` : "空を映す本", bookId: "sample" });
-    activeId = id;
+  async function openBook(bookId: string) {
+    notice = "";
+    try {
+      const html = await readBook(bookId);
+      const entry = library.data.books[bookId];
+      const base = entry?.title ?? bookId;
+      const same = tabs.filter((t) => t.bookId === bookId).length;
+      const id = `tab-${++seq}`;
+      tabs.push({ id, kind: "reader", title: same ? `${base} (${same + 1})` : base, bookId, html });
+      activeId = id;
+    } catch (e) {
+      notice = String(e);
+    }
+  }
+
+  function openSearch() {
+    const t = tabs.find((t) => t.kind === "search");
+    if (t) {
+      activeId = t.id;
+      return;
+    }
+    tabs.splice(1, 0, { id: "search", kind: "search", title: "作品を探す" });
+    activeId = "search";
   }
 
   function closeTab(id: string) {
@@ -61,6 +97,8 @@
       e.preventDefault();
     }
   }
+
+  const icon = (k: Tab["kind"]) => (k === "shelf" ? "📚 " : k === "search" ? "🔍 " : "");
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -75,10 +113,11 @@
           aria-selected={tab.id === activeId}
           aria-controls="panel-{tab.id}"
           tabindex={tab.id === activeId ? 0 : -1}
+          title={tab.title}
           onclick={() => (activeId = tab.id)}
           onkeydown={(e) => onTabKey(e, i)}
         >
-          {tab.kind === "shelf" ? "📚 " : ""}{tab.title}
+          {icon(tab.kind)}{tab.title}
         </button>
         {#if tab.kind !== "shelf"}
           <button class="btn-icon close" aria-label="{tab.title}を閉じる" onclick={() => closeTab(tab.id)}>×</button>
@@ -90,30 +129,24 @@
   {#each tabs as tab (tab.id)}
     <div class="tabpanel" id="panel-{tab.id}" role="tabpanel" aria-labelledby="tabbtn-{tab.id}" hidden={tab.id !== activeId}>
       {#if tab.kind === "shelf"}
-        <section class="shelf-placeholder">
-          <h1>青空書架</h1>
-          <p>フェーズ0（組版エンジンの試作）です。書架はフェーズ3で実装します。</p>
-          <button class="btn btn-primary" onclick={openSample}>サンプルを新しいタブで開く</button>
-          {#if info}
-            <p class="info">
-              データ保存先: <code>{info.root}</code>
-              {#if !info.writable}
-                <br /><strong class="error" role="alert">
-                  このフォルダに書き込めません（{info.error}）。EXE を書き込み可能な場所（デスクトップやドキュメントなど）へ移動してください。
-                </strong>
-              {/if}
-            </p>
-          {/if}
-        </section>
+        <BookList bind:this={shelfView} onOpen={openBook} onSearch={openSearch} {info} />
+      {:else if tab.kind === "search"}
+        <SearchView onOpen={openBook} />
       {:else}
-        <Reader bookId={tab.bookId!} html={sampleHtml} active={tab.id === activeId} />
+        <Reader bookId={tab.bookId!} html={tab.html!} active={tab.id === activeId} />
       {/if}
     </div>
   {/each}
+
+  {#if notice}<p class="notice" role="alert">{notice}</p>{/if}
+  {#if dropping}
+    <div class="drop" aria-hidden="true"><p>ここにドロップして取り込む</p></div>
+  {/if}
 </div>
 
 <style>
   .app {
+    position: relative;
     display: grid;
     grid-template-rows: auto 1fr;
     height: 100%;
@@ -131,6 +164,7 @@
     border-radius: 8px 8px 0 0;
     background: var(--wood-300);
     max-width: 240px;
+    flex: none;
   }
   .tab.active {
     background: var(--surface);
@@ -157,19 +191,31 @@
   .tabpanel[hidden] {
     display: none;
   }
-  .shelf-placeholder {
-    padding: 32px;
-    max-width: 720px;
+  .notice {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: 10px 16px;
+    background: var(--ink);
+    color: #fff;
+    border-radius: var(--radius);
   }
-  .shelf-placeholder h1 {
-    color: var(--color-accent);
+  .drop {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgb(11 95 165 / 0.15);
+    border: 4px dashed var(--color-primary);
+    pointer-events: none;
   }
-  .info {
-    margin-top: 24px;
-    font-size: var(--font-size-sm);
-    color: var(--ink-muted);
-  }
-  .error {
-    color: var(--error);
+  .drop p {
+    padding: 16px 24px;
+    background: var(--surface);
+    border-radius: var(--radius);
+    font-size: var(--font-size-lg);
+    font-weight: bold;
   }
 </style>
