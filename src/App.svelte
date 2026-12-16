@@ -159,31 +159,33 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="app" class:fs={fullscreen}>
-  <div class="tabbar" role="tablist" aria-label="開いているタブ" hidden={fullscreen}>
-    {#each tabs as tab, i (tab.id)}
-      <div class="tab" class:active={tab.id === activeId}>
-        <button
-          id="tabbtn-{tab.id}"
-          role="tab"
-          aria-selected={tab.id === activeId}
-          aria-controls="panel-{tab.id}"
-          tabindex={tab.id === activeId ? 0 : -1}
-          title={tab.title}
-          onclick={() => (activeId = tab.id)}
-          onkeydown={(e) => onTabKey(e, i)}
-        >
-          {icon(tab.kind)}{tab.title}
-        </button>
-        {#if tab.kind !== "shelf"}
-          <button class="btn-icon close" aria-label="{tab.title}を閉じる" onclick={() => closeTab(tab.id)}>×</button>
-        {/if}
-      </div>
-    {/each}
+  <!-- 開いているタブ（閉じるボタンを並べるため、tablist ではなくボタンの一覧にしている） -->
+  <nav class="tabbar" aria-label="開いているタブ" hidden={fullscreen}>
+    <ul class="tabs">
+      {#each tabs as tab, i (tab.id)}
+        <li class="tab" class:active={tab.id === activeId}>
+          <button
+            id="tabbtn-{tab.id}"
+            class="tab-btn"
+            aria-current={tab.id === activeId ? "page" : undefined}
+            aria-keyshortcuts={tab.kind !== "shelf" ? "Delete" : undefined}
+            title={tab.kind !== "shelf" ? `${tab.title}（Delete キーで閉じる）` : tab.title}
+            onclick={() => (activeId = tab.id)}
+            onkeydown={(e) => onTabKey(e, i)}
+          >
+            {icon(tab.kind)}{tab.title}
+          </button>
+          {#if tab.kind !== "shelf"}
+            <button class="btn-icon close" tabindex="-1" aria-label="{tab.title}を閉じる" onclick={() => closeTab(tab.id)}>×</button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
     <button class="btn-icon settings-btn" aria-label="設定" title="設定" onclick={openSettings}>⚙</button>
-  </div>
+  </nav>
 
   {#each tabs as tab (tab.id)}
-    <div class="tabpanel" id="panel-{tab.id}" role="tabpanel" aria-labelledby="tabbtn-{tab.id}" hidden={tab.id !== activeId}>
+    <div class="tabpanel" id="panel-{tab.id}" role="region" aria-labelledby="tabbtn-{tab.id}" hidden={tab.id !== activeId}>
       {#if tab.kind === "shelf"}
         <ShelfView bind:this={shelfView} onOpen={openBook} onSearch={openSearch} onDeleted={closeBookTabs} {info} />
       {:else if tab.kind === "search"}
@@ -256,7 +258,15 @@
   .tab.active {
     background: var(--surface);
   }
-  .tab button[role="tab"] {
+  .tabs {
+    display: flex;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+  }
+  .tab .tab-btn {
     min-height: 40px;
     padding: 0 14px;
     border: none;

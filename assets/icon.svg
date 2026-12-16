@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- 青空書架のアイコン: 木のテーブルの上に開いた本。本の中は青空と白い雲 -->
+  <defs>
+    <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b47a43"/>
+      <stop offset="1" stop-color="#7d4e27"/>
+    </linearGradient>
+    <linearGradient id="skyL" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b8fd4"/>
+      <stop offset="1" stop-color="#bfe2f8"/>
+    </linearGradient>
+    <linearGradient id="skyR" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4597da"/>
+      <stop offset="1" stop-color="#c8e7fa"/>
+    </linearGradient>
+    <linearGradient id="gutter" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#000" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#0a3d6b" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="clipL"><path d="M140 300 Q330 240 512 300 L512 760 Q330 700 140 760 Z"/></clipPath>
+    <clipPath id="clipR"><path d="M512 300 Q694 240 884 300 L884 760 Q694 700 512 760 Z"/></clipPath>
+  </defs>
+
+  <!-- テーブル（木目） -->
+  <rect x="32" y="32" width="960" height="960" rx="200" fill="url(#wood)"/>
+  <g stroke="#6b4423" stroke-width="10" stroke-linecap="round" opacity="0.55" fill="none">
+    <path d="M60 330 H964"/>
+    <path d="M60 640 H964"/>
+    <path d="M120 470 q120 -30 240 0 t240 0"/>
+    <path d="M500 800 q110 -26 220 0 t200 0"/>
+    <path d="M110 190 q130 -24 260 0"/>
+  </g>
+
+  <!-- 本の影と表紙 -->
+  <ellipse cx="512" cy="820" rx="400" ry="46" fill="#3e2614" opacity="0.35"/>
+  <path d="M110 320 Q320 262 512 320 Q704 262 914 320 L914 790 Q704 732 512 800 Q320 732 110 790 Z" fill="#3e2614"/>
+  <!-- 紙の小口 -->
+  <path d="M126 310 Q326 252 512 310 L512 784 Q326 724 126 780 Z" fill="#f5ede3"/>
+  <path d="M898 310 Q698 252 512 310 L512 784 Q698 724 898 780 Z" fill="#f5ede3"/>
+
+  <!-- ページ: 青空 -->
+  <g clip-path="url(#clipL)">
+    <rect x="100" y="200" width="420" height="600" fill="url(#skyL)"/>
+    <g fill="#fff">
+      <circle cx="250" cy="470" r="46"/><circle cx="305" cy="445" r="60"/><circle cx="365" cy="472" r="44"/>
+      <rect x="220" y="470" width="180" height="46" rx="23"/>
+      <circle cx="200" cy="640" r="30"/><circle cx="238" cy="622" r="40"/><circle cx="280" cy="642" r="28"/>
+      <rect x="180" y="640" width="120" height="30" rx="15"/>
+    </g>
+  </g>
+  <g clip-path="url(#clipR)">
+    <rect x="504" y="200" width="420" height="600" fill="url(#skyR)"/>
+    <g fill="#fff">
+      <circle cx="660" cy="560" r="50"/><circle cx="722" cy="530" r="66"/><circle cx="790" cy="562" r="46"/>
+      <rect x="630" y="560" width="190" height="50" rx="25"/>
+      <circle cx="760" cy="390" r="26"/><circle cx="792" cy="376" r="34"/><circle cx="826" cy="392" r="24"/>
+      <rect x="742" y="390" width="100" height="26" rx="13"/>
+    </g>
+  </g>
+  <!-- ノド -->
+  <rect x="452" y="280" width="120" height="500" fill="url(#gutter)"/>
+  <path d="M512 300 V770" stroke="#0a3d6b" stroke-width="6" opacity="0.5"/>
+</svg>

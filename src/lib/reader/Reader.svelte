@@ -190,9 +190,12 @@
     idleHandle = requestIdleCallback((deadline) => {
       if (!paginator || my !== gen) return;
       const order = chunks.map((_, i) => i).sort((a, b) => Math.abs(a - pos.chunk) - Math.abs(b - pos.chunk));
+      // 1回の処理は 25ms まで（ページめくりなどの入力を待たせないため）
+      const until = performance.now() + Math.min(25, deadline.timeRemaining());
+      const left = () => until - performance.now();
       for (const i of order) {
-        while (!paginator.done[i] && deadline.timeRemaining() > 6) paginator.step(i);
-        if (deadline.timeRemaining() <= 6) break;
+        while (!paginator.done[i] && left() > 6) paginator.step(i);
+        if (left() <= 6) break;
       }
       refreshPages();
       if (!allMeasured) scheduleMeasure(my);

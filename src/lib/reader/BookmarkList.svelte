@@ -82,7 +82,7 @@
             <span class="meta">{percentOf(b.at.offset)}%・{dateText(b.createdAt)}</span>
           </button>
           <div class="acts">
-            <button class="btn small" onclick={() => (editId = b.id)} aria-label="「{b.name}」の名前を変更">名前変更</button>
+            <button class="btn small" onclick={() => (editId = b.id)} aria-label="名前変更（{b.name}）">名前変更</button>
             <button class="btn small danger" onclick={() => onDelete(b.id)} aria-label="「{b.name}」を削除">削除</button>
           </div>
         {/if}

@@ -119,6 +119,24 @@
     </div>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </section>
+
+  <section aria-labelledby="about-h">
+    <h2 id="about-h">このアプリについて</h2>
+    <p>青空書架 バージョン {__APP_VERSION__}</p>
+    <p class="muted">
+      青空文庫で公開されている作品を読むための、個人による非公式のアプリです。作品のデータは青空文庫（https://www.aozora.gr.jp/）から取得します。青空文庫のサーバに負担をかけないよう、取得は1秒に1回までに制限しています。作品の利用条件は、各作品の図書カードと青空文庫の「収録ファイルの取り扱い規準」に従ってください。
+    </p>
+    <details>
+      <summary>使用しているオープンソースソフトウェア</summary>
+      <ul class="oss">
+        <li>Tauri（MIT / Apache-2.0）</li>
+        <li>Svelte（MIT）</li>
+        <li>Vite（MIT）</li>
+        <li>Rust の各ライブラリ: serde・serde_json（MIT / Apache-2.0）、tokio（MIT）、reqwest（MIT / Apache-2.0）、encoding_rs（MIT / Apache-2.0）、csv（MIT / Unlicense）、scraper（ISC）、zip（MIT）、base64（MIT / Apache-2.0）、regex-lite（MIT / Apache-2.0）、windows（MIT / Apache-2.0）</li>
+        <li>外字の変換表は JIS X 0213:2004 の対応（Python の euc_jis_2004 コーデックから生成）を使っています。</li>
+      </ul>
+    </details>
+  </section>
 </section>
 
 {#if pending}
@@ -154,6 +172,9 @@
 {/if}
 
 <style>
+  .oss {
+    font-size: var(--font-size-sm);
+  }
   h3 {
     font-size: var(--font-size-md);
     margin: 20px 0 4px;
