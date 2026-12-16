@@ -254,10 +254,13 @@ export async function removeBook(bookId: string): Promise<void> {
 
 export const SPINE_HEIGHT = 180;
 
-/** 背表紙の幅: 文字数の対数で 20〜64px（5,000字→20px、50,000字→約42px、500,000字→64px） */
+/**
+ * 背表紙の幅: 文字数の対数で 24〜64px（5,000字→24px、50,000字→44px、500,000字→64px）。
+ * 最小 24px は押せる部分の大きさの基準（WCAG 2.2 達成基準 2.5.8）に合わせたもの。
+ */
 export function spineWidth(chars: number): number {
   const t = (Math.log10(Math.max(chars, 1)) - Math.log10(5000)) / 2;
-  return Math.round(20 + 44 * Math.min(1, Math.max(0, t)));
+  return Math.round(24 + 40 * Math.min(1, Math.max(0, t)));
 }
 
 /** 自動配色（表紙色・文字色）。どの組もコントラスト比 4.5:1 以上 */
