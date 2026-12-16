@@ -20,7 +20,8 @@
   let busy = $state(false);
   let message = $state("");
   let error = $state("");
-  let pending = $state<{ path: string; contents: BackupContents; summary: BackupSummary } | null>(null);
+  // 中身は大きくなりうるので、深い $state にしない
+  let pending = $state.raw<{ path: string; contents: BackupContents; summary: BackupSummary } | null>(null);
   let mode = $state<ImportMode>("merge");
   let importBtn: HTMLButtonElement | undefined = $state();
 

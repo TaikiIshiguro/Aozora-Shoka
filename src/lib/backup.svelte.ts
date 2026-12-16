@@ -59,7 +59,8 @@ function normalizeAnn(raw: unknown): Annotations | null {
   } as Annotations;
 }
 
-export function summarize(c: BackupContents): BackupSummary {
+export function summarize(contents: BackupContents): BackupSummary {
+  const c = $state.snapshot(contents) as BackupContents;
   const lib = normalizeLibrary(c.backup.library);
   const included = new Set(c.booksIncluded);
   const ids = Object.keys(lib.books);
@@ -138,31 +139,33 @@ export function mergeAnnotations(local: Annotations | null, inc: Annotations): A
 }
 
 /** 読み込んだ内容を反映する。展開した本文の冊数を返す */
-export async function applyBackup(path: string, c: BackupContents, mode: ImportMode): Promise<{ installed: number }> {
+export async function applyBackup(path: string, contents: BackupContents, mode: ImportMode): Promise<{ installed: number }> {
+  // 画面の $state に入っていた場合に備え、ただのオブジェクトにしてから扱う（structuredClone できるように）
+  const c = $state.snapshot(contents) as BackupContents;
   const inc = normalizeLibrary(c.backup.library);
   await flushWrites();
-  forgetAllAnnotations();
-  const installed = c.booksIncluded.length ? await installBackupBooks(path) : [];
-
   const before = Object.keys(library.data.books);
   const incAnn = Object.entries(c.backup.annotations ?? {}).flatMap(([id, a]) => {
     const n = normalizeAnn(a);
     return n && /^[A-Za-z0-9-]+$/.test(id) ? [[id, n] as const] : [];
   });
 
+  // 書き込む内容をすべて先に組み立てる（途中で失敗して中途半端に反映されないように）
+  const lib = mode === "replace" ? inc : mergeLibrary($state.snapshot(library.data) as Library, inc);
+  const annWrites: (readonly [string, Annotations])[] = [];
   if (mode === "replace") {
-    await replaceLibrary(inc);
-    await replacePrefs(c.backup.settings);
     const ids = new Set(incAnn.map(([id]) => id));
-    for (const [id, a] of incAnn) await writeJson(`annotations/${id}`, a);
-    for (const id of before) if (!ids.has(id)) await writeJson(`annotations/${id}`, { bookmarks: [], highlights: [] });
+    annWrites.push(...incAnn);
+    for (const id of before) if (!ids.has(id)) annWrites.push([id, { bookmarks: [], highlights: [] }]);
   } else {
-    await replaceLibrary(mergeLibrary($state.snapshot(library.data) as Library, inc));
-    for (const [id, a] of incAnn) {
-      const local = normalizeAnn(await readJson(`annotations/${id}`));
-      await writeJson(`annotations/${id}`, mergeAnnotations(local, a));
-    }
+    for (const [id, a] of incAnn) annWrites.push([id, mergeAnnotations(normalizeAnn(await readJson(`annotations/${id}`)), a)]);
   }
+
+  const installed = c.booksIncluded.length ? await installBackupBooks(path) : [];
+  forgetAllAnnotations();
+  for (const [id, a] of annWrites) await writeJson(`annotations/${id}`, a);
+  await replaceLibrary(lib);
+  if (mode === "replace") await replacePrefs(c.backup.settings);
   // 手元の本文と突き合わせる（手元にしか無い本は本棚に並べ直し、本文の無い本は「未取得」にする）
   await loadLibrary();
   return { installed: installed.length };

@@ -134,9 +134,17 @@
     untrack(relayout);
   });
 
-  /** 現在のページ先頭の、本全体での文字オフセット */
+  /**
+   * 移動先として指定された位置（本全体の文字オフセット）。利用者がページをめくるまで保つ。
+   * 再レイアウトのたびに見開きの先頭へ揃えた位置を使うと、少しずつ前へずれていくため。
+   */
+  let anchor: number | null = null;
+
+  /** 現在の読書位置（本全体での文字オフセット） */
   function currentOffset(): number {
-    if (!paginator || layingOut) return pendingOffset ?? 0;
+    // 組版中（再レイアウトが重なった場合も）は、向かっている位置を返す
+    if (!paginator || layingOut) return anchor ?? pendingOffset ?? 0;
+    if (anchor !== null) return anchor;
     return chunkBase[pos.chunk] + paginator.pageStart(pos.chunk, pos.page);
   }
 
@@ -167,6 +175,7 @@
   async function seek(target: number) {
     if (!paginator) return;
     const my = ++gen;
+    anchor = target;
     const c = chunkOfOffset(Math.max(0, target));
     const local = Math.min(Math.max(0, target - chunkBase[c]), chunks[c].units - 1);
     layingOut = true;
@@ -662,6 +671,7 @@
       // 通常はアニメーション終了で片付ける。こちらは取りこぼし対策
       turnTimer = window.setTimeout(finishTurn, 2000);
     }
+    anchor = null;
     pos = to;
   }
 
@@ -678,6 +688,7 @@
     while (c + 1 < chunks.length && offsets[c + 1] <= g) c++;
     const page = g - offsets[c];
     if (page < paginator.starts[c].length) {
+      anchor = null;
       pos = { chunk: c, page: alignPage(page) };
       return;
     }
