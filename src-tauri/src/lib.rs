@@ -1,6 +1,7 @@
 mod aozora;
 mod books;
 mod catalog;
+mod fonts;
 mod net;
 mod storage;
 
@@ -270,6 +271,11 @@ async fn read_book(id: String, storage: State<'_, Storage>) -> Result<String, St
 }
 
 #[tauri::command]
+async fn list_fonts() -> Result<Vec<fonts::FontInfo>, String> {
+    tauri::async_runtime::spawn_blocking(fonts::japanese_fonts).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn list_books(storage: State<Storage>) -> Vec<BookMeta> {
     Library { root: storage.root().to_path_buf() }.list()
 }
@@ -318,7 +324,8 @@ pub fn run() {
             download_work,
             import_paths,
             read_book,
-            list_books
+            list_books,
+            list_fonts
         ])
         .run(tauri::generate_context!())
         .expect("青空書架の起動に失敗しました");

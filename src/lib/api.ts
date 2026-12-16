@@ -137,3 +137,24 @@ export async function onFileDrop(cb: (paths: string[]) => void, hover: (on: bool
     }
   });
 }
+
+export interface FontInfo {
+  name: string;
+  family: string;
+}
+
+let fontsPromise: Promise<FontInfo[]> | null = null;
+
+/** 端末の日本語フォント一覧（一度だけ取得） */
+export function listFonts(): Promise<FontInfo[]> {
+  fontsPromise ??= inTauri
+    ? invoke<FontInfo[]>("list_fonts").catch(() => [])
+    : Promise.resolve([
+        { name: "游明朝", family: "Yu Mincho" },
+        { name: "游ゴシック", family: "Yu Gothic" },
+        { name: "BIZ UD明朝", family: "BIZ UDMincho" },
+        { name: "BIZ UDゴシック", family: "BIZ UDGothic" },
+        { name: "ＭＳ 明朝", family: "MS Mincho" },
+      ]);
+  return fontsPromise;
+}

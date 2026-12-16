@@ -80,9 +80,67 @@ function boundary(chunk: Chunk, pos: number): [Node, number] {
   return [seg.node, pos - seg.start];
 }
 
+/** 1〜2桁の半角数字（前後に英数字が続かないもの）と、全角英数字の並び */
+const ALNUM = /(?<![0-9A-Za-z.,])[0-9]{1,2}(?![0-9A-Za-z.,])|[０-９Ａ-Ｚａ-ｚ]+/g;
+
+/**
+ * 縦書き時の英数字の扱いを切り替えられるよう、該当箇所を span で囲んでおく。
+ * 文字は変えないので文字オフセットには影響しない。表示は CSS（.alnum-*）で切り替える。
+ */
+function markAlnum(root: ParentNode): void {
+  const doc = (root as Node).ownerDocument!;
+  const walker = doc.createTreeWalker(root as Node, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => ((n.parentElement?.closest("rt, rp, ruby, .tcy, h1") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)),
+  });
+  const targets: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    ALNUM.lastIndex = 0;
+    if (ALNUM.test((n as Text).data)) targets.push(n as Text);
+  }
+  for (const t of targets) {
+    const frag = doc.createDocumentFragment();
+    let last = 0;
+    for (const m of t.data.matchAll(ALNUM)) {
+      if (m.index > last) frag.append(t.data.slice(last, m.index));
+      const span = doc.createElement("span");
+      span.className = /^[0-9]/.test(m[0]) ? "an-tcy" : "an-fw";
+      span.textContent = m[0];
+      frag.append(span);
+      last = m.index + m[0].length;
+    }
+    if (last < t.data.length) frag.append(t.data.slice(last));
+    t.replaceWith(frag);
+  }
+}
+
+export interface TocEntry {
+  level: number;
+  text: string;
+  /** 本全体での文字オフセット */
+  offset: number;
+}
+
+/** 見出しから目次を作る */
+export function buildToc(chunks: Chunk[], chunkBase: number[]): TocEntry[] {
+  const toc: TocEntry[] = [];
+  chunks.forEach((chunk, c) => {
+    let si = 0;
+    for (const h of Array.from(chunk.root.querySelectorAll("h2, h3, h4"))) {
+      while (si < chunk.segs.length && !h.contains(chunk.segs[si].node)) si++;
+      if (si >= chunk.segs.length) break;
+      const clone = h.cloneNode(true) as Element;
+      clone.querySelectorAll("rt, rp").forEach((e) => e.remove());
+      const text = (clone.textContent ?? "").trim();
+      if (text) toc.push({ level: Number(h.tagName[1]), text, offset: chunkBase[c] + chunk.segs[si].start });
+    }
+  });
+  return toc;
+}
+
 export function splitChunks(contentHtml: string): Chunk[] {
   const tpl = document.createElement("template");
   tpl.innerHTML = contentHtml;
+  markAlnum(tpl.content);
   const doc = tpl.content.ownerDocument;
   const chunks: Chunk[] = [];
   let buf: Element[] = [];
@@ -192,15 +250,21 @@ export class Paginator {
 
   /** 1ページ当たりの文字数の見込み（未計測チャンクのページ数推定用） */
   get perPage(): number {
+    // 計測済みの範囲（途中まで計測したチャンクも含む）から求める。
+    // 短いチャンク（扉・底本情報など）だけだと偏るので、十分な量がたまるまでは画面の大きさから見積もる
     let units = 0;
     let pages = 0;
     this.chunks.forEach((c, i) => {
-      if (this.done[i] && this.starts[i].length > 1) {
+      const st = this.starts[i];
+      if (this.done[i]) {
         units += c.units;
-        pages += this.starts[i].length;
+        pages += st.length;
+      } else if (st.length > 1) {
+        units += st[st.length - 1];
+        pages += st.length - 1;
       }
     });
-    if (pages > 0) return units / pages;
+    if (pages >= 20) return units / pages;
     const g = this.geo!;
     return Math.max(1, g.charsPerLine * g.linesPerPage * 0.85);
   }

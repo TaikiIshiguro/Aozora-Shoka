@@ -199,6 +199,14 @@
 .vertical .flow .tcy {
   text-combine-upright: all;
 }
+/* 縦書き時の英数字: 2桁以下の半角数字を縦中横に */
+.vertical.alnum-tcy .flow .an-tcy {
+  text-combine-upright: all;
+}
+/* 縦書き時の英数字: 全角英数字も横倒しに */
+.vertical.alnum-sideways .flow .an-fw {
+  text-orientation: sideways;
+}
 
 .flow .chunk-end {
   display: inline-block;

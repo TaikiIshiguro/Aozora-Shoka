@@ -1,0 +1,55 @@
+/**
+ * 本ごとの読書データ（annotations/{bookId}.json）。仕様書 3.2。
+ * 同じ本を複数のタブで開いても同じオブジェクトを共有し、上書きし合わないようにする。
+ */
+import type { ReaderSettings } from "./reader/settings";
+import { readJson, writeJsonDebounced } from "./storage";
+
+export interface Anchor {
+  offset: number;
+}
+
+export interface Bookmark {
+  id: string;
+  name: string;
+  at: Anchor;
+  createdAt: number;
+}
+
+export type HighlightColor = "yellow" | "sky" | "pink" | "green" | "orange";
+
+export interface Highlight {
+  id: string;
+  range: [Anchor, Anchor];
+  color: HighlightColor;
+  note?: string;
+  createdAt: number;
+}
+
+export interface Annotations {
+  lastPosition?: Anchor;
+  /** この本だけの表示設定（既定値との差分） */
+  settings?: Partial<ReaderSettings>;
+  bookmarks: Bookmark[];
+  highlights: Highlight[];
+}
+
+const cache = new Map<string, Promise<Annotations>>();
+
+export function loadAnnotations(bookId: string): Promise<Annotations> {
+  let p = cache.get(bookId);
+  if (!p) {
+    p = readJson<Partial<Annotations> & { lastPosition?: { offset?: number; chunk?: number; frac?: number } }>(`annotations/${bookId}`).then(
+      (raw) => {
+        const a = $state<Annotations>({ bookmarks: [], highlights: [], ...(raw ?? {}) } as Annotations);
+        return a;
+      },
+    );
+    cache.set(bookId, p);
+  }
+  return p;
+}
+
+export function saveAnnotations(bookId: string, a: Annotations): void {
+  writeJsonDebounced(`annotations/${bookId}`, $state.snapshot(a));
+}

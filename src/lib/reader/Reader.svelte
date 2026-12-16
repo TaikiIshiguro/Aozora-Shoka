@@ -9,11 +9,19 @@
   import "./reader.css";
   import PageSlot from "./PageSlot.svelte";
   import { computeGeometry } from "./layout";
-  import { Paginator, splitChunks } from "./paginate";
-  import { DEFAULT_SETTINGS, PAPERS, paperColors, type ReaderSettings } from "./settings";
-  import { readJson, writeJsonDebounced } from "../storage";
+  import SettingsForm from "./SettingsForm.svelte";
+  import { Paginator, buildToc, splitChunks } from "./paginate";
+  import { DEFAULT_SETTINGS, paperColors, type ReaderSettings } from "./settings";
+  import { loadAnnotations, saveAnnotations, type Annotations } from "../annotations.svelte";
+  import { diffFromDefaults, loadPrefs, prefs, savePrefs } from "../prefs.svelte";
 
-  let { bookId, html, active }: { bookId: string; html: string; active: boolean } = $props();
+  let {
+    bookId,
+    html,
+    active,
+    fullscreen = false,
+    onFullscreen = () => {},
+  }: { bookId: string; html: string; active: boolean; fullscreen?: boolean; onFullscreen?: () => void } = $props();
 
   interface Pos {
     chunk: number;
@@ -26,12 +34,13 @@
     kind: "slide" | "curl";
     id: number;
   }
-  type SavedPosition = { offset?: number; chunk?: number; frac?: number };
 
   const chunks = untrack(() => splitChunks(html));
   /** 各チャンク先頭の、本全体での文字オフセット */
   const chunkBase: number[] = [];
   chunks.forEach((_, i) => chunkBase.push(i === 0 ? 0 : chunkBase[i - 1] + chunks[i - 1].units));
+  const toc = buildToc(chunks, chunkBase);
+  let ann: Annotations | null = null;
 
   let settings = $state<ReaderSettings>({ ...DEFAULT_SETTINGS });
   let viewW = $state(0);
@@ -47,6 +56,7 @@
   let pos = $state<Pos>({ chunk: 0, page: 0 });
   let turn = $state<Turn | null>(null);
   let panelOpen = $state(false);
+  let panelTab = $state<"toc" | "settings">("settings");
   let loaded = $state(false);
   /** 次の再レイアウトで移動する位置（本全体の文字オフセット） */
   let pendingOffset: number | null = null;
@@ -74,18 +84,17 @@
 
   // 組版に影響する値が変わったらページ分割をやり直す
   const layoutKey = $derived(
-    [geo.textW, geo.textH, geo.vertical, settings.fontSize, settings.lineHeight, settings.fontFamily, settings.ruby].join("|"),
+    [geo.textW, geo.textH, geo.vertical, settings.fontSize, settings.lineHeight, settings.fontFamily, settings.ruby, settings.alnum].join("|"),
   );
 
   onMount(() => {
     paginator = new Paginator(chunks, root);
     void (async () => {
-      const [s, a] = await Promise.all([
-        readJson<Partial<ReaderSettings>>("settings"),
-        readJson<{ lastPosition?: SavedPosition }>(`annotations/${bookId}`),
-      ]);
-      if (s) settings = { ...DEFAULT_SETTINGS, ...s };
-      const lp = a?.lastPosition;
+      const [, a] = await Promise.all([loadPrefs(), loadAnnotations(bookId)]);
+      ann = a;
+      settings = { ...prefs.data.reader, ...(a.settings ?? {}) };
+      // フェーズ0 の形式（チャンク番号と割合）にも対応
+      const lp = a.lastPosition as { offset?: number; chunk?: number; frac?: number } | undefined;
       if (lp?.offset !== undefined) pendingOffset = lp.offset;
       else if (lp?.chunk !== undefined && chunks[lp.chunk])
         pendingOffset = chunkBase[lp.chunk] + Math.floor((lp.frac ?? 0) * chunks[lp.chunk].units);
@@ -189,16 +198,104 @@
     return ppv === 2 ? p - (p % 2) : p;
   }
 
-  // 位置の保存
+  // 位置の保存（同じ本を複数タブで開いた場合は、最後に操作したタブの位置が残る）
   $effect(() => {
     void pos;
     void version;
-    if (!loaded || layingOut) return;
-    writeJsonDebounced(`annotations/${bookId}`, { lastPosition: { offset: currentOffset() } });
+    if (!loaded || layingOut || !ann || !active) return;
+    const offset = currentOffset();
+    if (ann.lastPosition?.offset === offset) return;
+    ann.lastPosition = { offset };
+    saveAnnotations(bookId, ann);
   });
 
+  // 表示設定: この本の設定は既定値との差分として保存する
   $effect(() => {
-    if (loaded) writeJsonDebounced("settings", $state.snapshot(settings));
+    const snap = $state.snapshot(settings) as ReaderSettings;
+    if (!loaded || !ann) return;
+    const diff = untrack(() => diffFromDefaults(snap));
+    if (JSON.stringify(diff) === JSON.stringify(ann.settings ?? {})) return;
+    ann.settings = diff;
+    saveAnnotations(bookId, ann);
+  });
+
+  // 既定値（設定画面）が変わったら、この本で変えていない項目に反映する
+  $effect(() => {
+    const defaults = JSON.stringify(prefs.data.reader);
+    if (!loaded) return;
+    untrack(() => {
+      const next = { ...JSON.parse(defaults), ...(ann?.settings ?? {}) };
+      if (JSON.stringify(next) !== JSON.stringify($state.snapshot(settings))) settings = next;
+    });
+  });
+
+  function makeDefault() {
+    prefs.data.reader = { ...($state.snapshot(settings) as ReaderSettings) };
+    savePrefs();
+    if (ann) {
+      ann.settings = {};
+      saveAnnotations(bookId, ann);
+    }
+  }
+
+  function resetToDefault() {
+    if (ann) {
+      ann.settings = {};
+      saveAnnotations(bookId, ann);
+    }
+    settings = { ...prefs.data.reader };
+  }
+
+  const customized = $derived.by(() => {
+    void settings.writing;
+    return loaded && Object.keys(diffFromDefaults($state.snapshot(settings) as ReaderSettings)).length > 0;
+  });
+
+  // ---- 目次 ----
+  const currentTocIndex = $derived.by(() => {
+    void pos;
+    void version;
+    if (layingOut || !paginator) return -1;
+    // 今見ているページ（見開きなら2ページ）の終わりまでに始まる見出し
+    const last = pos.page + ppv;
+    const off =
+      chunkBase[pos.chunk] + (last < paginator.starts[pos.chunk].length ? paginator.starts[pos.chunk][last] : chunks[pos.chunk].units) - 1;
+    let idx = -1;
+    toc.forEach((t, i) => {
+      if (t.offset <= off) idx = i;
+    });
+    return idx;
+  });
+
+  function openPanel(tab: "toc" | "settings") {
+    if (panelOpen && panelTab === tab) panelOpen = false;
+    else {
+      panelTab = tab;
+      panelOpen = true;
+    }
+  }
+
+  // ---- 全画面: 下端にカーソルを移動するか、キーボードでフォーカスすると操作部を表示 ----
+  let uiVisible = $state(false);
+  let hideTimer = 0;
+  function showUi() {
+    uiVisible = true;
+    clearTimeout(hideTimer);
+  }
+  function scheduleHide() {
+    clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(() => {
+      if (!panelOpen && !root.querySelector(".toolbar:focus-within")) uiVisible = false;
+    }, 2000);
+  }
+  function onPointerMove(e: PointerEvent) {
+    if (!fullscreen) return;
+    const r = root.getBoundingClientRect();
+    if (e.clientY > r.bottom - 48) showUi();
+    else if (uiVisible && !panelOpen) scheduleHide();
+  }
+  $effect(() => {
+    if (!fullscreen) uiVisible = false;
   });
 
   // ---- ページ移動 ----
@@ -397,14 +494,19 @@
   {/each}
 {/snippet}
 
+<!-- svelte-ignore a11y_no_static_element_interactions (全画面時の下端ホバー検出のみ。キーボードでは操作部へのフォーカスで表示) -->
 <div
   class="reader"
   class:vertical={geo.vertical}
   class:horizontal={!geo.vertical}
   class:no-ruby={!settings.ruby}
   class:dark={settings.paper === "dark"}
+  class:fs={fullscreen}
+  class:alnum-tcy={settings.alnum === "tcy"}
+  class:alnum-sideways={settings.alnum === "sideways"}
   style={cssVars}
   bind:this={root}
+  onpointermove={onPointerMove}
 >
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (キーボード操作は window で受ける) -->
   <div
@@ -443,7 +545,17 @@
     </div>
   </div>
 
-  <div class="toolbar" role="toolbar" aria-label="読書操作">
+  <div
+    class="toolbar"
+    class:show={uiVisible || panelOpen}
+    role="toolbar"
+    aria-label="読書操作"
+    tabindex="-1"
+    onpointerenter={showUi}
+    onpointerleave={() => fullscreen && scheduleHide()}
+    onfocusin={showUi}
+    onfocusout={() => fullscreen && scheduleHide()}
+  >
     <button class="btn-icon nav" onclick={() => go(geo.vertical ? 1 : -1)} aria-label={geo.vertical ? "次のページ" : "前のページ"}>◀</button>
     <input
       class="seek"
@@ -464,54 +576,45 @@
       </label>
       <span aria-live="polite">/ {allMeasured ? "" : "約"}{total}（{Math.round(((globalPage + 1) / total) * 100)}%）</span>
     </form>
-    <button class="btn" aria-expanded={panelOpen} aria-controls="reader-panel-{bookId}" onclick={() => (panelOpen = !panelOpen)}>
-      表示設定
-    </button>
+    <div class="tools">
+      <button class="btn" aria-expanded={panelOpen && panelTab === "toc"} aria-controls="reader-panel-{bookId}" onclick={() => openPanel("toc")}>
+        目次
+      </button>
+      <button class="btn" aria-expanded={panelOpen && panelTab === "settings"} aria-controls="reader-panel-{bookId}" onclick={() => openPanel("settings")}>
+        表示設定
+      </button>
+      <button class="btn" aria-pressed={fullscreen} onclick={onFullscreen} title="全画面表示（F11）">
+        {fullscreen ? "全画面を終了" : "全画面"}
+      </button>
+    </div>
   </div>
 
   {#if panelOpen}
-    <aside class="panel" id="reader-panel-{bookId}" aria-label="表示設定">
-      <fieldset>
-        <legend>読む向き</legend>
-        <label><input type="radio" bind:group={settings.writing} value="vertical" /> 縦書き</label>
-        <label><input type="radio" bind:group={settings.writing} value="horizontal" /> 横書き</label>
-      </fieldset>
-      <fieldset>
-        <legend>ページ設定</legend>
-        <label><input type="radio" bind:group={settings.pageMode} value="full" /> 全画面に文字表示</label>
-        <label><input type="radio" bind:group={settings.pageMode} value="single" /> 書籍風（単ページ）</label>
-        <label><input type="radio" bind:group={settings.pageMode} value="spread" /> 書籍風（見開き）</label>
-      </fieldset>
-      <fieldset>
-        <legend>ページめくり効果</legend>
-        <label><input type="radio" bind:group={settings.animation} value="none" /> なし</label>
-        <label><input type="radio" bind:group={settings.animation} value="slide" /> スライド</label>
-        <label><input type="radio" bind:group={settings.animation} value="curl" /> めくり（書籍風のみ）</label>
-      </fieldset>
-      <label class="range">
-        文字サイズ {settings.fontSize}px
-        <input type="range" min="12" max="40" step="1" bind:value={settings.fontSize} />
-      </label>
-      <label class="range">
-        行間 {settings.lineHeight.toFixed(1)}
-        <input type="range" min="1.4" max="2.4" step="0.1" bind:value={settings.lineHeight} />
-      </label>
-      <label class="range">
-        一行の文字数 {settings.charsPerLine === 0 ? "自動" : `${settings.charsPerLine}字`}（現在 {geo.charsPerLine}字×{geo.linesPerPage}行）
-        <input type="range" min="0" max="60" step="1" bind:value={settings.charsPerLine} />
-      </label>
-      <label class="check"><input type="checkbox" bind:checked={settings.ruby} /> 振り仮名を表示</label>
-      <fieldset>
-        <legend>紙の色</legend>
-        {#each Object.entries(PAPERS) as [key, p] (key)}
-          <label><input type="radio" bind:group={settings.paper} value={key} /> {p.label}</label>
-        {/each}
-        <label><input type="radio" bind:group={settings.paper} value="custom" /> 任意の色</label>
-        {#if settings.paper === "custom"}
-          <label>紙 <input type="color" bind:value={settings.customPaper} /></label>
-          <label>文字 <input type="color" bind:value={settings.customInk} /></label>
+    <aside class="panel" id="reader-panel-{bookId}" aria-label={panelTab === "toc" ? "目次" : "表示設定"}>
+      <div class="panel-head">
+        <h2>{panelTab === "toc" ? "目次" : "この本の表示設定"}</h2>
+        <button class="btn-icon close" aria-label="閉じる" onclick={() => (panelOpen = false)}>×</button>
+      </div>
+      {#if panelTab === "toc"}
+        {#if toc.length === 0}
+          <p class="muted">この本には見出しがありません。</p>
+        {:else}
+          <ol class="toc">
+            {#each toc as t, i (i)}
+              <li class="lv{t.level}">
+                <button aria-current={i === currentTocIndex ? "location" : undefined} onclick={() => seek(t.offset)}>{t.text}</button>
+              </li>
+            {/each}
+          </ol>
         {/if}
-      </fieldset>
+      {:else}
+        <SettingsForm bind:settings idPrefix="r-{bookId}" current="{geo.charsPerLine}字×{geo.linesPerPage}行" />
+        <div class="scope">
+          <p class="muted">{customized ? "この本だけの設定を使っています。" : "既定の設定を使っています。"}</p>
+          <button class="btn" onclick={makeDefault} disabled={!customized}>この設定を既定にする</button>
+          <button class="btn" onclick={resetToDefault} disabled={!customized}>既定に戻す</button>
+        </div>
+      {/if}
     </aside>
   {/if}
 </div>
@@ -635,45 +738,102 @@
     border-radius: 6px;
     padding: 0 6px;
   }
+  .tools {
+    display: flex;
+    gap: 6px;
+  }
+  /* 全画面: 操作部は画面下端に重ね、普段は隠す */
+  .reader.fs {
+    grid-template-rows: 1fr;
+  }
+  .reader.fs .toolbar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
+    transform: translateY(100%);
+    transition: transform 0.2s ease;
+    box-shadow: var(--shadow-2);
+  }
+  .reader.fs .toolbar.show,
+  .reader.fs .toolbar:focus-within {
+    transform: none;
+  }
   .panel {
     position: absolute;
     right: 12px;
     bottom: 68px;
-    width: 320px;
+    z-index: 5;
+    width: 340px;
     max-height: calc(100% - 90px);
     overflow: auto;
-    padding: 12px 16px;
+    padding: 8px 16px 16px;
     background: var(--surface);
+    color: var(--ink-base, #1a1a1c);
     border: 1px solid var(--line-soft);
     border-radius: var(--radius);
     box-shadow: var(--shadow-2);
     font-size: var(--font-size-sm);
-    display: grid;
-    gap: 10px;
   }
-  .panel fieldset {
-    border: none;
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: sticky;
+    top: -8px;
+    background: var(--surface);
+    padding-top: 4px;
+  }
+  .panel h2 {
+    font-size: var(--font-size-md);
     margin: 0;
-    padding: 0;
+  }
+  .panel .close {
+    width: var(--hit);
+    height: var(--hit);
+    font-size: 20px;
+  }
+  .muted {
+    color: var(--ink-muted);
+  }
+  .scope {
     display: flex;
     flex-wrap: wrap;
-    gap: 2px 14px;
+    gap: 8px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line-soft);
   }
-  .panel legend {
-    font-weight: bold;
-    margin-bottom: 2px;
-  }
-  .panel label {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    min-height: 32px;
-  }
-  .panel .range {
-    display: grid;
-  }
-  .panel input[type="range"] {
+  .scope p {
     width: 100%;
-    accent-color: var(--color-primary);
+    margin: 0;
+  }
+  .toc {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .toc button {
+    width: 100%;
+    min-height: 40px;
+    text-align: start;
+    border: none;
+    background: none;
+    padding: 4px 8px;
+    border-radius: 6px;
+  }
+  .toc button:hover {
+    background: var(--sky-50);
+  }
+  .toc button[aria-current] {
+    background: var(--sky-100);
+    font-weight: bold;
+  }
+  .toc .lv3 button {
+    padding-inline-start: 24px;
+  }
+  .toc .lv4 button {
+    padding-inline-start: 40px;
   }
 </style>

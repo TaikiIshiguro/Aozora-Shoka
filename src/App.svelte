@@ -3,13 +3,14 @@
   import Reader from "./lib/reader/Reader.svelte";
   import BookList from "./lib/shelf/BookList.svelte";
   import SearchView from "./lib/search/SearchView.svelte";
+  import SettingsView from "./lib/settings/SettingsView.svelte";
   import { onFileDrop, readBook } from "./lib/api";
   import { library, loadLibrary } from "./lib/library.svelte";
-  import { dataInfo, flushWrites, type DataInfo } from "./lib/storage";
+  import { dataInfo, flushWrites, inTauri, type DataInfo } from "./lib/storage";
 
   interface Tab {
     id: string;
-    kind: "shelf" | "search" | "reader";
+    kind: "shelf" | "search" | "settings" | "reader";
     title: string;
     bookId?: string;
     html?: string;
@@ -19,6 +20,7 @@
   let activeId = $state("shelf");
   let info = $state<DataInfo | null>(null);
   let dropping = $state(false);
+  let fullscreen = $state(false);
   let notice = $state("");
   let shelfView: BookList | undefined = $state();
   let seq = 0;
@@ -67,6 +69,42 @@
     activeId = "search";
   }
 
+  function openSettings() {
+    if (!tabs.some((t) => t.kind === "settings")) tabs.push({ id: "settings", kind: "settings", title: "設定" });
+    activeId = "settings";
+  }
+
+  async function setFullscreen(on: boolean) {
+    fullscreen = on;
+    try {
+      if (inTauri) {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow().setFullscreen(on);
+      } else if (on && !document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else if (!on && document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  // ブラウザ側で全画面が解除された場合（Esc など）に合わせる
+  $effect(() => {
+    const sync = () => {
+      if (!inTauri && !document.fullscreenElement && fullscreen) fullscreen = false;
+    };
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  });
+
+  // 全画面は読書タブでのみ
+  $effect(() => {
+    const t = tabs.find((t) => t.id === activeId);
+    if (fullscreen && t?.kind !== "reader") void setFullscreen(false);
+  });
+
   function closeTab(id: string) {
     const i = tabs.findIndex((t) => t.id === id);
     if (i <= 0) return; // 書架タブは閉じない
@@ -75,7 +113,13 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.ctrlKey && e.key === "Tab") {
+    const reading = tabs.find((t) => t.id === activeId)?.kind === "reader";
+    if (e.key === "F11" && reading) {
+      void setFullscreen(!fullscreen);
+      e.preventDefault();
+    } else if (e.key === "Escape" && fullscreen && !(e.target as Element | null)?.closest?.(".panel")) {
+      void setFullscreen(false);
+    } else if (e.ctrlKey && e.key === "Tab") {
       const i = tabs.findIndex((t) => t.id === activeId);
       const n = tabs.length;
       activeId = tabs[(i + (e.shiftKey ? n - 1 : 1)) % n].id;
@@ -98,13 +142,13 @@
     }
   }
 
-  const icon = (k: Tab["kind"]) => (k === "shelf" ? "📚 " : k === "search" ? "🔍 " : "");
+  const icon = (k: Tab["kind"]) => (k === "shelf" ? "📚 " : k === "search" ? "🔍 " : k === "settings" ? "⚙ " : "");
 </script>
 
 <svelte:window onkeydown={onKey} />
 
-<div class="app">
-  <div class="tabbar" role="tablist" aria-label="開いているタブ">
+<div class="app" class:fs={fullscreen}>
+  <div class="tabbar" role="tablist" aria-label="開いているタブ" hidden={fullscreen}>
     {#each tabs as tab, i (tab.id)}
       <div class="tab" class:active={tab.id === activeId}>
         <button
@@ -124,6 +168,7 @@
         {/if}
       </div>
     {/each}
+    <button class="btn-icon settings-btn" aria-label="設定" title="設定" onclick={openSettings}>⚙</button>
   </div>
 
   {#each tabs as tab (tab.id)}
@@ -132,8 +177,16 @@
         <BookList bind:this={shelfView} onOpen={openBook} onSearch={openSearch} {info} />
       {:else if tab.kind === "search"}
         <SearchView onOpen={openBook} />
+      {:else if tab.kind === "settings"}
+        <SettingsView {info} />
       {:else}
-        <Reader bookId={tab.bookId!} html={tab.html!} active={tab.id === activeId} />
+        <Reader
+          bookId={tab.bookId!}
+          html={tab.html!}
+          active={tab.id === activeId}
+          fullscreen={fullscreen && tab.id === activeId}
+          onFullscreen={() => setFullscreen(!fullscreen)}
+        />
       {/if}
     </div>
   {/each}
@@ -150,6 +203,23 @@
     display: grid;
     grid-template-rows: auto 1fr;
     height: 100%;
+  }
+  .app.fs {
+    grid-template-rows: 1fr;
+  }
+  .tabbar[hidden] {
+    display: none;
+  }
+  .settings-btn {
+    margin-inline-start: auto;
+    width: 40px;
+    height: 40px;
+    color: #fff;
+    font-size: 20px;
+    flex: none;
+  }
+  .settings-btn:hover {
+    background: rgb(255 255 255 / 0.15);
   }
   .tabbar {
     display: flex;
