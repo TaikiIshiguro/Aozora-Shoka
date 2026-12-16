@@ -1,7 +1,7 @@
 /**
  * ページ分割。
  *
- * 本文を章（大・中見出し / 改ページ）単位のチャンクに分け、各ページの開始位置を
+ * 本文を章（大見出し / 改ページ注記）単位のチャンクに分け、各ページの開始位置を
  * 「チャンク内の文字オフセット」で求める。表示時は各ページに属する部分だけを
  * 切り出して描画するので、長い章でもページめくりは軽い。
  *
@@ -27,7 +27,8 @@ export interface Chunk {
   segs: Seg[];
 }
 
-const BREAK_BEFORE = new Set(["H1", "H2", "H3"]);
+/** 新しいページから始める見出し（中見出し・小見出しは続けて組む） */
+const BREAK_BEFORE = new Set(["H1", "H2"]);
 
 function buildSegs(root: Node, base = 0): { segs: Seg[]; total: number } {
   const segs: Seg[] = [];
@@ -132,9 +133,23 @@ export function sliceHtml(chunk: Chunk, s: number, e: number): string {
       el = el.firstElementChild;
     }
   }
+  trimTrailingEmpty(frag);
   const div = document.createElement("div");
   div.append(frag);
   return div.innerHTML;
+}
+
+/** 終わりの位置が次の要素の先頭のとき、中身のない要素の殻が残るので取り除く */
+function trimTrailingEmpty(node: ParentNode): void {
+  for (let el = node.lastElementChild; el; el = node.lastElementChild) {
+    if (el.tagName === "IMG" || el.tagName === "BR") return;
+    if ((el.textContent ?? "") === "" && !el.querySelector("img, br")) {
+      el.remove();
+      continue;
+    }
+    trimTrailingEmpty(el);
+    return;
+  }
 }
 
 function findSourceBlock(n: Node, tag: string): Node | null {
