@@ -238,10 +238,14 @@
   $effect(() => {
     const snap = $state.snapshot(settings) as ReaderSettings;
     if (!loaded || !ann) return;
-    const diff = untrack(() => diffFromDefaults(snap));
-    if (JSON.stringify(diff) === JSON.stringify(ann.settings ?? {})) return;
-    ann.settings = diff;
-    saveAnnotations(bookId, ann);
+    // 保存済みの値は購読しない（同じ本を開いた他のタブが別の設定を書くと、互いに書き合って止まらなくなる）
+    const a = ann;
+    untrack(() => {
+      const diff = diffFromDefaults(snap);
+      if (JSON.stringify(diff) === JSON.stringify(a.settings ?? {})) return;
+      a.settings = diff;
+      saveAnnotations(bookId, a);
+    });
   });
 
   // 既定値（設定画面）が変わったら、この本で変えていない項目に反映する
