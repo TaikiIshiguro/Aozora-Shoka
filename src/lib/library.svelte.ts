@@ -8,7 +8,7 @@ import { deleteBook, listBooks } from "./api";
 import { forgetAnnotations } from "./annotations.svelte";
 import { contrastRatio } from "./reader/contrast";
 import { cancelWrite, readJson, writeJson, writeJsonDebounced } from "./storage";
-import { appendPos, cascade, keyOf, layoutMissing, nudge, placeAt, sortItems } from "./shelf/layout";
+import { appendPos, cascade, keyOf, layoutMissing, nudge, overflows, placeAt, sortItems } from "./shelf/layout";
 export { spineWidth } from "./shelf/layout";
 
 export interface BookEntry {
@@ -239,15 +239,16 @@ function findItem(shelf: Shelf, key: string): ShelfItem | undefined {
 }
 const shelfById = (id: string) => library.data.shelves.find((s) => s.id === id);
 
-/** 本棚の中の指定の段・位置へ置く（重なった右側のものは押しのける） */
-export function placeItem(shelfId: string, key: string, row: number, x: number): void {
+/** 本棚の中の指定の段・位置へ置く（重なった右側のものは押しのける）。段に入りきらなければ false */
+export function placeItem(shelfId: string, key: string, row: number, x: number): boolean {
   const sh = shelfById(shelfId);
   const item = sh && findItem(sh, key);
-  if (!sh || !item) return;
+  if (!sh || !item) return false;
   const from = item.row ?? 0;
-  placeAt(sh, item, row, x, library.data.books);
+  if (!placeAt(sh, item, row, x, library.data.books)) return false;
   if (from !== row) cascade(sh, from, library.data.books);
   save();
+  return true;
 }
 
 /** 別の本棚へ移す（移した先の空いている所に並べる） */
@@ -276,16 +277,25 @@ function reflow(item: ShelfItem) {
   for (const sh of library.data.shelves) if (sh.items.includes(item)) cascade(sh, item.row ?? 0, library.data.books, item);
 }
 
-export function setFaceOut(bookId: string, on: boolean): void {
+/** 面陳の切り替え。幅が広がって段に入りきらなくなる場合は切り替えずに false */
+export function setFaceOut(bookId: string, on: boolean): boolean {
   for (const s of library.data.shelves) {
     for (const i of s.items) {
-      if (i.kind === "book" && i.bookId === bookId) {
-        i.faceOut = on;
-        reflow(i);
+      if (i.kind !== "book" || i.bookId !== bookId) continue;
+      const row = i.row ?? 0;
+      const wasOver = overflows(s, row, library.data.books);
+      const saved = s.items.map((x) => [x, x.x] as const);
+      i.faceOut = on;
+      reflow(i);
+      if (!wasOver && overflows(s, row, library.data.books)) {
+        i.faceOut = !on;
+        for (const [x, px] of saved) x.x = px;
+        return false;
       }
     }
   }
   save();
+  return true;
 }
 
 /** 色を設定する（undefined で自動配色に戻す） */
@@ -305,7 +315,12 @@ export function addTag(shelfId: string, tag: Omit<TagItem, "kind" | "id" | "row"
   const item: TagItem = { kind: "tag", id, ...tag };
   if (pos) {
     sh.items.push(item);
-    placeAt(sh, sh.items[sh.items.length - 1], pos.row, pos.x, library.data.books);
+    const added = sh.items[sh.items.length - 1];
+    if (!placeAt(sh, added, pos.row, pos.x, library.data.books)) {
+      // その段に入りきらなければ、空いている所へ
+      sh.items.pop();
+      appendItem(sh, item);
+    }
   } else appendItem(sh, item);
   save();
   return id;

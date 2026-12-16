@@ -36,7 +36,7 @@
   import ItemFace from "./ItemFace.svelte";
   import Modal from "./Modal.svelte";
   import TagDialog from "./TagDialog.svelte";
-  import { GAP, ITEM_H, PAD, ROWS, ROW_H, TOP_GAP, extent, itemWidth, keyOf, orderInRow, resolveX } from "./layout";
+  import { GAP, ITEM_H, PAD, ROWS, ROW_H, SHELF_INNER, TOP_GAP, canPlace, extent, itemWidth, keyOf, orderInRow } from "./layout";
 
   let {
     onOpen,
@@ -53,9 +53,9 @@
   const shelf = $derived(currentShelf());
   const bookCount = (items: ShelfItem[]) => items.filter((i) => i.kind === "book").length;
 
-  /** 本棚の幅: 表示領域いっぱい、中身がはみ出す段があればその分だけ広げる（横にスクロール） */
-  let viewWidth = $state(0);
-  const caseWidth = $derived(Math.max(viewWidth - 56 - 28, extent(shelf, library.data.books) + PAD * 2 + 48));
+  /** 本棚の幅は固定。全段が埋まった状態で取り込んだ本がはみ出したときだけ、その分広げる */
+  const caseWidth = $derived(Math.max(SHELF_INNER, extent(shelf, library.data.books) + PAD * 2));
+  const FULL = "この段には入りきりません。別の段か、別の本棚に置いてください";
 
   /* ---- 取り込み ---- */
 
@@ -189,16 +189,18 @@
     const item = shelf.items[i];
     const k = keyOf(item);
     let moved = false;
+    let reason = "これ以上動かせません";
     if (key === "ArrowLeft" || key === "ArrowRight") moved = nudgeItem(shelf.id, k, key === "ArrowRight" ? 1 : -1);
     else {
       const row = (item.row ?? 0) + (key === "ArrowDown" ? 1 : -1);
       if (row >= 0 && row < ROWS) {
-        placeItem(shelf.id, k, row, item.x ?? 0);
-        moved = true;
+        moved = placeItem(shelf.id, k, row, item.x ?? 0);
+        if (!moved) reason = FULL;
       }
     }
     const now = shelf.items.find((x) => keyOf(x) === k);
     if (moved && now) say(`${nameOf(now)}を${placeText(now)}に移動しました`);
+    else say(reason);
     void focusKey(k);
   }
 
@@ -260,7 +262,7 @@
     /** 落とし先: 本棚と、その本棚の段・位置（別の本棚なら空いている所へ） */
     target: { shelf: string; row?: number; x?: number } | null;
     /** 落ちる位置の枠（本棚の中の座標） */
-    marker: { left: number; top: number; width: number } | null;
+    marker: { left: number; top: number; width: number; ok: boolean } | null;
   }
 
   let drag = $state<Drag | null>(null);
@@ -334,9 +336,9 @@
     const base = listEl.getBoundingClientRect();
     const row = Math.max(0, Math.min(ROWS - 1, Math.floor((y - base.top) / ROW_H)));
     const want = x - drag.offX - base.left - PAD;
-    const at = resolveX(shelf, drag.item, row, want, library.data.books);
-    drag.target = { shelf: shelf.id, row, x: at };
-    drag.marker = { left: PAD + at, top: row * ROW_H + TOP_GAP, width: itemWidth(drag.item, library.data.books) };
+    const { x: at, ok } = canPlace(shelf, drag.item, row, want, library.data.books);
+    drag.target = ok ? { shelf: shelf.id, row, x: at } : null;
+    drag.marker = { left: PAD + at, top: row * ROW_H + TOP_GAP, width: itemWidth(drag.item, library.data.books), ok };
   }
 
   /** 端に近づけたら本棚を自動でスクロールする */
@@ -375,7 +377,13 @@
     drag = null;
     suppressClick = true;
     setTimeout(() => (suppressClick = false));
-    if (!d.target) return;
+    if (!d.target) {
+      if (d.marker && !d.marker.ok) {
+        message = FULL;
+        say(FULL);
+      }
+      return;
+    }
     const k = keyOf(d.item);
     if (d.target.shelf === shelf.id && d.target.row !== undefined) {
       placeItem(shelf.id, k, d.target.row, d.target.x ?? 0);
@@ -521,7 +529,10 @@
       {
         label: item.faceOut ? "背表紙に戻す" : "面陳にする（表紙を見せる）",
         onselect: () => {
-          setFaceOut(item.bookId, !item.faceOut);
+          if (!setFaceOut(item.bookId, !item.faceOut)) {
+            message = "面陳にすると幅が広がり、この段に入りきりません。段の本を減らしてから面陳にしてください";
+            say(message);
+          }
           focusItem(i);
         },
       },
@@ -662,7 +673,7 @@
       {/if}
     </header>
 
-    <div class="scroller" bind:this={scroller} bind:clientWidth={viewWidth}>
+    <div class="scroller" bind:this={scroller}>
       <p id="shelf-help" class="help">
         本を押すと読めます。本や札はドラッグで3段のどこにでも置け、左の本棚へドロップすると別の本棚へ移せます。キーボードでは矢印キーで選び、Ctrl＋←→で左右へ、Ctrl＋↑↓で上下の段へ動かし、Shift＋F10 でメニューを開きます。
       </p>
@@ -733,6 +744,7 @@
         {#if drag?.marker}
           <span
             class="drop-spot"
+            class:ng={!drag.marker.ok}
             aria-hidden="true"
             style:left="{drag.marker.left}px"
             style:top="{drag.marker.top}px"
@@ -1139,6 +1151,11 @@
     border-radius: 4px;
     background: rgb(11 95 165 / 0.12);
     pointer-events: none;
+  }
+  /* 入りきらない所: 赤い枠 */
+  .drop-spot.ng {
+    border-color: var(--error);
+    background: rgb(192 38 45 / 0.12);
   }
   .empty {
     max-width: 640px;

@@ -21,7 +21,7 @@
     type HighlightColor,
   } from "../annotations.svelte";
   import { diffFromDefaults, loadPrefs, prefs, savePrefs } from "../prefs.svelte";
-  import { clearOwner, colorLabel, domRange, pageFlow, rangeOffsets, setOwnerRanges } from "./annot";
+  import { clearOwner, colorLabel, columnLines, domRange, pageFlow, rangeOffsets, setOwnerRanges } from "./annot";
   import AnnotPop from "./AnnotPop.svelte";
   import BookmarkList from "./BookmarkList.svelte";
   import HighlightList from "./HighlightList.svelte";
@@ -407,6 +407,8 @@
   let visibleHl: { id: string; ranges: Range[] }[] = [];
   /** メモの印（.viewport 内の座標） */
   let memoMarks = $state<{ id: string; x: number; y: number; note: string }[]>([]);
+  /** 縦書きのハイライトの線（文字の右側。.viewport 内の座標） */
+  let hlLines = $state<{ key: string; color: HighlightColor; x: number; y: number; h: number }[]>([]);
   let viewportEl: HTMLDivElement;
 
   $effect(() => {
@@ -424,6 +426,7 @@
     const byColor = new Map<HighlightColor, Range[]>();
     const vis: typeof visibleHl = [];
     const marks: typeof memoMarks = [];
+    const lines: typeof hlLines = [];
     if (show && root) {
       const vp = viewportEl.getBoundingClientRect();
       for (const el of root.querySelectorAll<HTMLElement>(".stage .flow[data-base]")) {
@@ -435,6 +438,12 @@
           const v = vis.find((x) => x.id === h.id);
           if (v) v.ranges.push(r);
           else vis.push({ id: h.id, ranges: [r] });
+          // 縦書きの線は文字の右側に自前で引く（めくりの最中は描かない）
+          if (geo.vertical && !turn) {
+            for (const l of columnLines(r)) {
+              lines.push({ key: `${h.id}-${lines.length}`, color: h.color, x: l.right - vp.left, y: l.top - vp.top, h: l.bottom - l.top });
+            }
+          }
           // メモの印は、ハイライトの終わりがこのページにあるとき、その位置に
           if (h.note && !turn && h.range[1].offset <= pf.base + pf.total) {
             const rects = r.getClientRects();
@@ -453,6 +462,7 @@
     }
     visibleHl = vis;
     memoMarks = marks;
+    hlLines = lines;
     setOwnerRanges(owner, byColor);
   }
 
@@ -909,6 +919,9 @@
         <span class="ribbon" class:left-side={!geo.vertical} aria-hidden="true"></span>
       {/if}
     </div>
+    {#each hlLines as l (l.key)}
+      <span class="hl-line {l.color}" aria-hidden="true" style:left="{l.x}px" style:top="{l.y}px" style:height="{l.h}px"></span>
+    {/each}
     {#each memoMarks as m (m.id)}
       <button
         class="memo-mark"
@@ -1252,6 +1265,31 @@
   .ribbon.left-side {
     right: auto;
     left: 18%;
+  }
+  /* 縦書きのハイライトの線（文字の右側）。色ごとに線の形を変える（横書きは ::highlight の下線） */
+  .hl-line {
+    position: absolute;
+    z-index: 2;
+    margin-left: 1px;
+    pointer-events: none;
+  }
+  .hl-line.yellow {
+    border-left: 2px solid rgb(166 124 0);
+  }
+  .hl-line.sky {
+    width: 5px;
+    border-left: 1.5px solid rgb(11 95 165);
+    border-right: 1.5px solid rgb(11 95 165);
+  }
+  .hl-line.pink {
+    width: 5px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='8'%3E%3Cpath d='M2.5 0 Q5 2 2.5 4 Q0 6 2.5 8' fill='none' stroke='%23b02658' stroke-width='1.5'/%3E%3C/svg%3E") repeat-y;
+  }
+  .hl-line.green {
+    border-left: 2.5px dotted rgb(30 110 40);
+  }
+  .hl-line.orange {
+    border-left: 2px dashed rgb(170 80 0);
   }
   .memo-mark {
     position: absolute;

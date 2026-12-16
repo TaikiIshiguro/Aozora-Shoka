@@ -89,3 +89,36 @@ export function clearOwner(owner: string): void {
   owners.delete(owner);
   for (const c of HIGHLIGHT_COLORS) rebuild(c.value);
 }
+
+/**
+ * 縦書きのハイライトの線を引く位置: 範囲の各行（列）の右端に沿った縦の線分。
+ * WebView2 はハイライトの下線の位置（text-underline-position）を反映しないため、線は自前で描く。
+ * ルビ（rt）の文字は除き、同じ列で続いている部分は1本にまとめる。
+ */
+export function columnLines(range: Range): { right: number; top: number; bottom: number }[] {
+  const root = range.commonAncestorContainer;
+  const rects: DOMRect[] = [];
+  const add = (node: Text) => {
+    const r = document.createRange();
+    r.selectNodeContents(node);
+    if (node === range.startContainer) r.setStart(node, range.startOffset);
+    if (node === range.endContainer) r.setEnd(node, range.endOffset);
+    for (const rect of r.getClientRects()) if (rect.height > 0 && rect.width > 0) rects.push(rect);
+  };
+  if (root.nodeType === Node.TEXT_NODE) add(root as Text);
+  else {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) =>
+        n.parentElement?.closest("rt, rp") ? NodeFilter.FILTER_REJECT : range.intersectsNode(n) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT,
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) add(n as Text);
+  }
+  rects.sort((a, b) => b.right - a.right || a.top - b.top);
+  const lines: { right: number; top: number; bottom: number }[] = [];
+  for (const r of rects) {
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(last.right - r.right) < 3 && r.top <= last.bottom + 4) last.bottom = Math.max(last.bottom, r.bottom);
+    else lines.push({ right: r.right, top: r.top, bottom: r.bottom });
+  }
+  return lines;
+}

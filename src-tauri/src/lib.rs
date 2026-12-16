@@ -331,7 +331,9 @@ pub fn run() {
             let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("青空書架")
                 .inner_size(1200.0, 820.0)
-                .min_inner_size(640.0, 480.0);
+                .min_inner_size(640.0, 480.0)
+                // 起動時は最大化（元に戻したときは 1200×820）
+                .maximized(true);
             // WebView2 のキャッシュ類も EXE フォルダ内に置き、フォルダごと持ち運べるようにする
             if let Some(dir) = storage.webview_dir() {
                 builder = builder.data_directory(dir);

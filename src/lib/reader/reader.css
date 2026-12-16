@@ -235,7 +235,12 @@
   background-color: rgb(255 140 0 / 0.33);
   text-decoration: underline dashed rgb(170 80 0) 2px;
 }
-/* 縦書きでは、ハイライトの線を文字の右側に引く（::highlight は線の位置を指定できないため、本文側で指定する） */
-.vertical .flow {
-  text-underline-position: right;
+/* 縦書きでは ::highlight の下線を消し、文字の右側に線を自前で描く（Reader.svelte の .hl-line）。
+   WebView2 はハイライトの下線に text-underline-position を反映せず、左側に引いてしまうため */
+.vertical .flow ::highlight(hl-yellow),
+.vertical .flow ::highlight(hl-sky),
+.vertical .flow ::highlight(hl-pink),
+.vertical .flow ::highlight(hl-green),
+.vertical .flow ::highlight(hl-orange) {
+  text-decoration: none;
 }
