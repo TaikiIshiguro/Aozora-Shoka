@@ -963,7 +963,7 @@
   }
   .shelf-btn[aria-current="true"] {
     font-weight: bold;
-    box-shadow: inset 4px 0 0 var(--color-primary);
+    box-shadow: inset 0 0 0 2px var(--color-primary);
   }
   .shelf-btn:hover {
     background: rgb(0 0 0 / 0.05);

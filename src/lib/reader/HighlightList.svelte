@@ -44,11 +44,11 @@
   <ul class="list">
     {#each sorted as h (h.id)}
       {@const p = pattern(h.color)}
-      <li style:--sw={p?.swatch}>
+      <li>
         <button class="jump" onclick={() => onJump(h.range[0].offset)}>
           <span class="excerpt hl-{h.color}">{h.text || "（抜粋なし）"}</span>
           {#if h.note}<span class="note"><span class="visually-hidden">メモ: </span>{h.note}</span>{/if}
-          <span class="meta">{colorLabel(h.color)}（{p?.pattern}）・{percentOf(h.range[0].offset)}%</span>
+          <span class="meta"><span class="dot" style:background={p?.swatch} aria-hidden="true"></span>{colorLabel(h.color)}（{p?.pattern}）・{percentOf(h.range[0].offset)}%</span>
         </button>
         <div class="acts">
           <button class="btn small" onclick={() => onMemo(h.id)}>{h.note ? "メモを編集" : "メモを付ける"}</button>
@@ -96,7 +96,6 @@
   }
   li {
     border: 1px solid var(--line-soft);
-    border-inline-start: 6px solid var(--sw);
     border-radius: var(--radius);
     padding: 4px;
   }
@@ -145,6 +144,9 @@
     background: var(--sky-50);
   }
   .meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     font-size: 13px;
     color: var(--ink-muted);
   }

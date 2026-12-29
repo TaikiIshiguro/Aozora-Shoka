@@ -1329,7 +1329,8 @@
   .memo-quote {
     margin: 0;
     padding: 8px 12px;
-    border-inline-start: 4px solid var(--wood-300);
+    border: 1px solid var(--wood-300);
+    border-radius: var(--radius);
     background: var(--wood-100);
     word-break: break-all;
   }
