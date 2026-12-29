@@ -1,4 +1,4 @@
-"""配布する EXE に含まれる第三者ソフトウェアのライセンス一覧（THIRDPARTY-LISENCES.md）を生成する。
+"""配布する EXE に含まれる第三者ソフトウェアのライセンス一覧（THIRDPARTY-LICENSES.md）を生成する。
 
 対象: Windows 向けリリースに入る Rust クレート（ビルド時だけ使うもの・手続きマクロは除く）、
 画面側のバンドルに入る npm パッケージ、Rust 標準ライブラリ、WebView2 ローダー。
@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTRA = Path(__file__).resolve().parent / "licenses"
-OUT = ROOT / "THIRDPARTY-LISENCES.md"
+OUT = ROOT / "THIRDPARTY-LICENSES.md"
 TARGET = "x86_64-pc-windows-msvc"
 MANIFEST = str(ROOT / "src-tauri" / "Cargo.toml")
 

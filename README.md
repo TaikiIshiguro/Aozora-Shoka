@@ -71,7 +71,7 @@
 
 ## ライセンス・出典
 
-- 使用している第三者ソフトウェアのライセンスは [THIRDPARTY-LISENCES.md](THIRDPARTY-LISENCES.md) にまとめています。
+- 使用している第三者ソフトウェアのライセンスは [THIRDPARTY-LICENSES.md](THIRDPARTY-LICENSES.md) にまとめています。
 - 作品のデータは[青空文庫](https://www.aozora.gr.jp/)から取得します。サーバに負担をかけないよう、取得は1秒に1回までに制限しています。作品の利用条件は、各作品の図書カードと青空文庫の「収録ファイルの取り扱い規準」に従ってください。
 
 ## 開発
