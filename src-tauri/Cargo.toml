@@ -1,6 +1,6 @@
 [package]
 name = "aozora-shoka"
-version = "0.1.0"
+version = "1.0.0"
 description = "青空書架 - 青空文庫リーダー"
 edition = "2024"
 
